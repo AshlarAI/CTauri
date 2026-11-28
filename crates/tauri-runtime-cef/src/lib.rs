@@ -39,6 +39,7 @@ mod webview;
 pub use devtools::{DevToolsMessageIdExhausted, allocate_devtools_message_id};
 pub use mcp_bridge::{
   McpBridgeConfig, McpBridgeError, McpBridgeHandle, WebviewMcpBridgeExt, start_mcp_bridge,
+  start_mcp_bridge_from_env,
 };
 pub use frame::{FrameEvent, FrameEventHandler, FrameEventKind};
 pub use frame_navigation::{FrameNavigationState, NativeDocumentToken};

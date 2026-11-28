@@ -25,7 +25,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use tauri::{Runtime, Webview, WebviewWindow};
+use tauri::{Manager, Runtime, Webview, WebviewWindow};
 
 use crate::devtools::{DevToolsMessageIdExhausted, allocate_devtools_message_id};
 use crate::tauri_ext::{AsCefWebviewDispatcher, WebviewCefExt};
@@ -240,6 +240,7 @@ pub struct McpBridgeHandle {
   auth_token: Option<String>,
   shutdown: Arc<AtomicBool>,
   thread: Option<JoinHandle<()>>,
+  session_file: Option<std::path::PathBuf>,
 }
 
 impl std::fmt::Debug for McpBridgeHandle {
@@ -289,6 +290,9 @@ impl McpBridgeHandle {
 impl Drop for McpBridgeHandle {
   fn drop(&mut self) {
     self.shutdown();
+    if let Some(path) = self.session_file.take() {
+      let _ = std::fs::remove_file(path);
+    }
     if let Some(handle) = self.thread.take()
       && handle.thread().id() != std::thread::current().id()
     {
@@ -724,12 +728,129 @@ where
     }
   );
 
+  let app_name = webview.app_handle().package_info().name.clone();
+  let window_label = webview.label().to_string();
+  let session_file = write_session_discovery_file(
+    &app_name,
+    &window_label,
+    local_addr,
+    config.auth_token.as_deref(),
+  );
+
+  log::info!(
+    "CEF MCP bridge listening on http://{}/mcp (auth_token={}, session_file={})",
+    local_addr,
+    if config.auth_token.is_some() {
+      "enabled"
+    } else {
+      "none"
+    },
+    session_file
+      .as_ref()
+      .map(|p| p.display().to_string())
+      .unwrap_or_else(|| "none".to_string())
+  );
+
   Ok(McpBridgeHandle {
     addr: local_addr,
     auth_token: config.auth_token,
     shutdown,
     thread: Some(thread),
+    session_file,
   })
+}
+
+/// Starts the native CDP MCP bridge when opted in via `CTAURI_MCP_BRIDGE=1` (e.g. `tauri dev --mcp`).
+///
+/// Reads optional `CTAURI_MCP_PORT` (defaults to `0`, ephemeral) and `CTAURI_MCP_TOKEN`.
+/// Returns `None` if `CTAURI_MCP_BRIDGE` is not enabled. In release builds, this still enforces
+/// `McpBridgeConfig`'s security guard (requiring an explicit `CTAURI_MCP_ALLOW_RELEASE=1` and a
+/// non-empty `CTAURI_MCP_TOKEN`).
+pub fn start_mcp_bridge_from_env<R>(
+  webview: &Webview<R>,
+) -> Option<Result<McpBridgeHandle, McpBridgeError>>
+where
+  R: Runtime,
+  R::WebviewDispatcher: AsCefWebviewDispatcher,
+{
+  let enabled = std::env::var("CTAURI_MCP_BRIDGE")
+    .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+    .unwrap_or(false);
+  if !enabled {
+    return None;
+  }
+
+  let port = std::env::var("CTAURI_MCP_PORT")
+    .ok()
+    .and_then(|v| v.trim().parse::<u16>().ok())
+    .unwrap_or(0);
+  let token = std::env::var("CTAURI_MCP_TOKEN")
+    .ok()
+    .map(|v| v.trim().to_string())
+    .filter(|v| !v.is_empty());
+
+  let allow_release = if cfg!(debug_assertions) {
+    false
+  } else {
+    std::env::var("CTAURI_MCP_ALLOW_RELEASE")
+      .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+      .unwrap_or(false)
+  };
+
+  let mut config = McpBridgeConfig::default();
+  config.enabled = true;
+  config.port = port;
+  config.allow_in_release = allow_release;
+  config.auth_token = token;
+
+  Some(start_mcp_bridge(webview, config))
+}
+
+fn write_session_discovery_file(
+  app_name: &str,
+  window_label: &str,
+  addr: SocketAddr,
+  token: Option<&str>,
+) -> Option<std::path::PathBuf> {
+  let dir = dirs::home_dir()?.join(".ctauri").join("mcp");
+  if std::fs::create_dir_all(&dir).is_err() {
+    return None;
+  }
+  #[cfg(unix)]
+  {
+    use std::os::unix::fs::PermissionsExt;
+    let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+  }
+
+  let pid = std::process::id();
+  let safe_label: String = window_label
+    .chars()
+    .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+    .collect();
+  let path = dir.join(format!("{pid}-{safe_label}.json"));
+  let started_at_epoch_secs = std::time::SystemTime::now()
+    .duration_since(std::time::UNIX_EPOCH)
+    .map(|d| d.as_secs())
+    .unwrap_or(0);
+
+  let payload = json!({
+    "pid": pid,
+    "app_name": app_name,
+    "window_label": window_label,
+    "addr": addr.to_string(),
+    "token": token,
+    "started_at_epoch_secs": started_at_epoch_secs,
+  });
+
+  if std::fs::write(&path, serde_json::to_vec_pretty(&payload).ok()?).is_err() {
+    return None;
+  }
+  #[cfg(unix)]
+  {
+    use std::os::unix::fs::PermissionsExt;
+    let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+  }
+  Some(path)
 }
 
 fn enable_cdp_domain<R>(webview: &Webview<R>, method: &str)
@@ -2127,6 +2248,7 @@ mod tests {
           );
         }),
       ),
+      session_file: None,
     };
 
     // Unauthenticated request must fail with 401.
