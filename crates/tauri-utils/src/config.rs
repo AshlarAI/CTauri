@@ -1822,11 +1822,20 @@ pub struct CefConfig {
   /// the distribution.
   #[serde(default = "default_true")]
   pub embed: bool,
+  /// Whether Windows bundles package CEF's `bootstrap.exe` host alongside the
+  /// application `cdylib` (`<ProductName>.dll`) and `<ProductName>.exe.manifest`
+  /// so the Chromium sandbox broker is enabled on Windows.
+  /// Defaults to `false`.
+  #[serde(default)]
+  pub windows_sandbox: bool,
 }
 
 impl Default for CefConfig {
   fn default() -> Self {
-    Self { embed: true }
+    Self {
+      embed: true,
+      windows_sandbox: false,
+    }
   }
 }
 
@@ -5646,5 +5655,19 @@ mod test {
     let config_from_default: WindowConfig = WindowConfig::default();
 
     assert_eq!(config_from_deserialization, config_from_default);
+  }
+
+  #[test]
+  fn cef_config_windows_sandbox_defaults_and_deserializes() {
+    let default_cfg = CefConfig::default();
+    assert!(default_cfg.embed);
+    assert!(!default_cfg.windows_sandbox);
+
+    let from_empty: CefConfig = serde_json::from_str("{}").unwrap();
+    assert_eq!(from_empty, default_cfg);
+
+    let enabled: CefConfig = serde_json::from_str(r#"{"windowsSandbox":true}"#).unwrap();
+    assert!(enabled.embed);
+    assert!(enabled.windows_sandbox);
   }
 }

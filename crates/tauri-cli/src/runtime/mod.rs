@@ -98,6 +98,15 @@ impl Runtime {
     }
   }
 
+  /// Whether CEF Windows sandbox packaging (`bootstrap.exe` + `cdylib` `.dll` + `.exe.manifest`)
+  /// is enabled for this runtime and target triple.
+  pub fn cef_windows_sandbox(self, configured: bool, target: &str) -> bool {
+    match self {
+      Self::Cef => configured && target.contains("windows"),
+      Self::Wry | Self::Other => false,
+    }
+  }
+
   /// The entitlements the runtime needs when the application is code signed with the hardened runtime on macOS.
   #[cfg(target_os = "macos")]
   pub fn macos_entitlements(self) -> plist::Dictionary {

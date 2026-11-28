@@ -77,6 +77,7 @@
 //! - **global-shortcut**: Enables built-in global OS keyboard shortcut APIs (`tauri::global_shortcut`).
 //! - **deep-link**: Enables built-in custom URL scheme handling (`tauri::deep_link`).
 //! - **autostart**: Enables built-in OS login launch management (`tauri::autostart`).
+//! - **keep-awake**: Enables built-in idle sleep prevention on macOS and Windows (`tauri::keep_awake`).
 //! - **updater**: Enables built-in Minisign-verified auto-updater with CEF-safe macOS bundle replacement (`tauri::updater`).
 //!
 //! ## Cargo allowlist features
@@ -199,6 +200,9 @@ pub mod deep_link;
 #[cfg(all(desktop, feature = "autostart"))]
 #[cfg_attr(docsrs, doc(cfg(all(desktop, feature = "autostart"))))]
 pub mod autostart;
+#[cfg(all(desktop, feature = "keep-awake"))]
+#[cfg_attr(docsrs, doc(cfg(all(desktop, feature = "keep-awake"))))]
+pub mod keep_awake;
 #[cfg(all(desktop, feature = "updater"))]
 #[cfg_attr(docsrs, doc(cfg(all(desktop, feature = "updater"))))]
 pub mod updater;

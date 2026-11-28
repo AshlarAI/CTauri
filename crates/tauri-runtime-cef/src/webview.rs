@@ -744,6 +744,8 @@ impl<T: UserEvent> WinitCefApp<T> {
     let document_title_changed_handler =
       pending.document_title_changed_handler.take().map(Arc::from);
     let zoom_hotkeys_enabled = pending.webview_attributes.zoom_hotkeys_enabled;
+    let reload_hotkeys_enabled = pending.runtime_specific_attributes.reload_hotkeys_enabled
+      && !context.disable_reload_shortcuts;
     let allowed_chrome_commands = pending
       .runtime_specific_attributes
       .allowed_chrome_commands
@@ -801,6 +803,7 @@ impl<T: UserEvent> WinitCefApp<T> {
         initial_url: Some(pending.url.as_str().to_string()),
         devtools_enabled,
         zoom_hotkeys_enabled,
+        reload_hotkeys_enabled,
         allowed_chrome_commands,
         drag_drop_event_target,
         drag_drop_handler_enabled,
@@ -1494,7 +1497,7 @@ pub enum RuntimeStyle {
 ///   drops Back and Forward for the same reason. `WebviewDispatch::go_back` and
 ///   `go_forward` are untouched, and an app that navigates its webview normally
 ///   can take the accelerators back with [`ChromeCommandGroup::History`].
-#[derive(Default, Clone)]
+#[derive(Clone)]
 pub struct CefWebviewAttributes {
   /// Windowless rendering and application-provided CEF callbacks.
   pub offscreen: Option<crate::Offscreen>,
@@ -1527,6 +1530,23 @@ pub struct CefWebviewAttributes {
   /// equivalent — the font families and sizes, `remote_fonts`, `local_storage`,
   /// `databases`, `webgl`, `tab_to_links`, `javascript_dom_paste`, `default_encoding`.
   pub browser_settings_callback: Option<Arc<BrowserSettingsCallback>>,
+  /// Whether native reload hotkeys (`F5`, `Ctrl+R`, `Cmd+R`, etc.) and Chrome reload
+  /// commands are enabled on this webview. Defaults to `true`.
+  pub(crate) reload_hotkeys_enabled: bool,
+}
+
+impl Default for CefWebviewAttributes {
+  fn default() -> Self {
+    Self {
+      offscreen: None,
+      runtime_style: None,
+      frame_event_handler: None,
+      console_message_handler: None,
+      allowed_chrome_commands: Vec::new(),
+      browser_settings_callback: None,
+      reload_hotkeys_enabled: true,
+    }
+  }
 }
 
 impl std::fmt::Debug for CefWebviewAttributes {
@@ -1545,6 +1565,7 @@ impl std::fmt::Debug for CefWebviewAttributes {
         "browser_settings_callback",
         &self.browser_settings_callback.is_some(),
       )
+      .field("reload_hotkeys_enabled", &self.reload_hotkeys_enabled)
       .finish()
   }
 }

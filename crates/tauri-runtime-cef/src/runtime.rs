@@ -150,22 +150,26 @@ pub enum SecretStorage {
 ///
 /// Defaults to [`SandboxPolicy::Auto`], which keeps the sandbox wherever the runtime can.
 ///
-/// # Windows does not have a sandbox here yet
+/// # Windows
 ///
-/// **Whatever this policy says, a Windows build currently runs unsandboxed.** CEF wants a
-/// sandbox broker pointer that, since Chromium M138, only a binary built with Chromium's
-/// own toolchain can create; CEF supplies prebuilt `bootstrap.exe` hosts for that, and
-/// they load the application as a DLL, which a Tauri application is not. Given a null
-/// broker CEF sets `no_sandbox` itself, so there is no configuration here that changes
-/// the outcome — only whether the runtime warns about it ([`Self::Auto`]) or refuses to
-/// start ([`Self::Required`]).
+/// Since Chromium M138, the Windows sandbox entry point can only be linked by a binary
+/// built with Chromium's own toolchain. CEF supplies prebuilt `bootstrap.exe` hosts that
+/// load the application as a DLL exporting `RunWinMain` (via [`crate::cef_win_dll_entry_point!`])
+/// and pass a `windows_sandbox_info` broker pointer.
+///
+/// When hosted by `bootstrap.exe`, `windows_sandbox_info` is present and the Windows
+/// sandbox is enabled under [`Self::Auto`] and [`Self::Required`]. When running directly
+/// as an `.exe` (such as `cargo run` or `tauri dev`), `windows_sandbox_info` is null and
+/// CEF drops the sandbox itself: [`Self::Auto`] logs a warning and falls back, while
+/// [`Self::Required`] refuses to start.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum SandboxPolicy {
   /// Keep the sandbox wherever it can be kept, and log a warning naming the reason
   /// wherever it cannot.
   ///
-  /// It cannot be kept in two situations: on Windows, always, for the reason above; and
+  /// It cannot be kept in two situations: on Windows when running directly as an
+  /// executable without a `bootstrap.exe` host supplying `windows_sandbox_info`; and
   /// on Linux or BSD when the application runs from an AppImage on a system that has
   /// neither the setuid `chrome-sandbox` helper nor usable unprivileged user namespaces,
   /// where the alternative is not an unsandboxed application but no application at all,
@@ -179,7 +183,7 @@ pub enum SandboxPolicy {
   /// Pick this when running unsandboxed is not an acceptable outcome and a hard failure
   /// is preferable. On Linux the user can then install the setuid helper, point
   /// `CHROME_DEVEL_SANDBOX` at one, or re-enable unprivileged user namespaces; on Windows
-  /// there is nothing they can do, so this always fails there.
+  /// the packaged app must be hosted by `bootstrap.exe` via `RunWinMain`.
   Required,
   /// Always run without a sandbox, on every platform.
   ///
@@ -474,6 +478,7 @@ pub struct Cef {
   disabled_features: Vec<String>,
   enabled_features: Vec<String>,
   deep_link_schemes: Vec<String>,
+  disable_reload_shortcuts: bool,
   cache_path: Option<PathBuf>,
   api_version: Option<i32>,
   secret_storage: SecretStorage,
@@ -616,6 +621,14 @@ impl Cef {
     self
       .deep_link_schemes
       .extend(schemes.into_iter().map(Into::into));
+    self
+  }
+
+  /// Disables native browser reload shortcuts (`F5`, `Ctrl+R`, `Cmd+R`, etc.) and Chrome reload
+  /// commands across all webviews created by this runtime by default.
+  #[must_use]
+  pub fn disable_reload_shortcuts(mut self, disable: bool) -> Self {
+    self.disable_reload_shortcuts = disable;
     self
   }
 
@@ -894,12 +907,12 @@ impl Cef {
 
   /// What to do with Chromium's process sandbox.
   ///
-  /// Defaults to [`SandboxPolicy::Auto`], which keeps the sandbox except when the
-  /// application runs from an AppImage on a Linux or BSD system that offers no way to
-  /// sandbox at all — AppImages cannot ship the setuid `chrome-sandbox` helper the deb
-  /// and rpm bundlers install, and distributions such as Ubuntu 23.10 and later restrict
-  /// the unprivileged user namespaces Chromium would otherwise fall back to. Without the
-  /// escape hatch Chromium aborts at startup with "No usable sandbox!".
+  /// Defaults to [`SandboxPolicy::Auto`], which keeps the sandbox except when:
+  /// - on Windows, the application runs directly as an executable without a `bootstrap.exe`
+  ///   host passing `windows_sandbox_info` via `RunWinMain`; or
+  /// - on Linux or BSD, the application runs from an AppImage on a system that offers no
+  ///   usable sandbox at all (neither the setuid `chrome-sandbox` helper nor unprivileged
+  ///   user namespaces, where Chromium would abort at startup with "No usable sandbox!").
   ///
   /// See [`SandboxPolicy`] for the other variants.
   #[must_use]
@@ -1235,6 +1248,7 @@ pub(crate) struct RuntimeContext<T: UserEvent> {
   current_dispatch: Arc<MainThreadDispatchSlot<T>>,
   pub(crate) app_wide_theme: Arc<Mutex<Option<Theme>>>,
   pub(crate) cef_pump: CefExternalPump,
+  pub(crate) disable_reload_shortcuts: bool,
   /// Root cache path passed to [`cef::Settings::cache_path`] during
   /// [`cef::initialize`]. Per-webview `data_directory` profiles must resolve
   /// under this root for CEF request contexts to be accepted.
@@ -2745,7 +2759,7 @@ where
   version.filter(|_| is_child_process)
 }
 
-pub fn run_cef_helper_process() {
+fn execute_cef_helper_process() -> i32 {
   let args = cef::args::Args::new();
 
   // A helper the browser process launched with `--no-sandbox` must not enter the sandbox
@@ -2773,11 +2787,53 @@ pub fn run_cef_helper_process() {
     panic!("the loaded CEF library does not support CEF API version {version}");
   }
   let mut app = TauriCefHelperApp::new();
-  let _ = cef::execute_process(
+  cef::execute_process(
     Some(args.as_main_args()),
     Some(&mut app),
-    std::ptr::null_mut(),
-  );
+    crate::sandbox::windows_sandbox_info().cast(),
+  )
+}
+
+pub fn run_cef_helper_process() {
+  let _ = execute_cef_helper_process();
+}
+
+/// Runs a Tauri CEF application from CEF's Windows `bootstrap.exe` DLL host (`RunWinMain`).
+///
+/// Stores `sandbox_info` via [`crate::sandbox::set_windows_sandbox_info`], dispatches CEF
+/// child processes (`--type=...`) via the helper entry point without invoking `entry`, or
+/// executes `entry()` for the browser process, and clears `sandbox_info` before returning.
+///
+/// # Safety
+///
+/// `sandbox_info` must be either null or a valid `windows_sandbox_info` pointer provided by
+/// CEF's `bootstrap.exe` host that remains valid for the duration of this call.
+pub unsafe fn run_win_main<F: FnOnce()>(sandbox_info: *mut std::ffi::c_void, entry: F) -> i32 {
+  struct ClearWindowsSandboxInfoOnDrop;
+
+  impl Drop for ClearWindowsSandboxInfoOnDrop {
+    fn drop(&mut self) {
+      // SAFETY: clearing the global pointer back to null does not dereference any pointer.
+      unsafe { crate::sandbox::set_windows_sandbox_info(std::ptr::null_mut()) };
+    }
+  }
+
+  // SAFETY: caller guarantees `sandbox_info` is null or valid for the duration of `run_win_main`.
+  unsafe { crate::sandbox::set_windows_sandbox_info(sandbox_info) };
+  let _clear_guard = ClearWindowsSandboxInfoOnDrop;
+
+  let is_browser_process = !std::env::args_os().any(|arg| {
+    arg
+      .to_str()
+      .is_some_and(|value| value.starts_with("--type="))
+  });
+
+  if !is_browser_process {
+    return execute_cef_helper_process().max(0);
+  }
+
+  entry();
+  0
 }
 
 wrap_app! {
@@ -3090,7 +3146,7 @@ impl<T: UserEvent> CefRuntime<T> {
       let ret = cef::execute_process(
         Some(args.as_main_args()),
         Some(&mut helper_app),
-        std::ptr::null_mut(),
+        crate::sandbox::windows_sandbox_info().cast(),
       );
       // A subprocess finished its work; exit with its exit code instead of
       // falling through to browser runtime initialization.
@@ -3102,6 +3158,7 @@ impl<T: UserEvent> CefRuntime<T> {
       disabled_features,
       enabled_features,
       deep_link_schemes,
+      disable_reload_shortcuts,
       cache_path: cache_path_override,
       secret_storage,
       mut profile_preferences,
@@ -3374,6 +3431,7 @@ impl<T: UserEvent> CefRuntime<T> {
       crate::platform::macos::MainThreadWake::new(move || slot.deliver_wake(&proxy))
     };
     let context = RuntimeContext {
+      disable_reload_shortcuts,
       window_event_handler,
       sender: sender.clone(),
       #[cfg(not(target_os = "macos"))]
@@ -3428,7 +3486,7 @@ impl<T: UserEvent> CefRuntime<T> {
     let ret = cef::execute_process(
       Some(args.as_main_args()),
       Some(&mut app),
-      std::ptr::null_mut(),
+      crate::sandbox::windows_sandbox_info().cast(),
     );
     assert_eq!(
       ret, -1,
@@ -3509,7 +3567,7 @@ impl<T: UserEvent> CefRuntime<T> {
       Some(args.as_main_args()),
       Some(&settings),
       Some(&mut app),
-      std::ptr::null_mut(),
+      crate::sandbox::windows_sandbox_info().cast(),
     ) != 1
     {
       return Err(Error::WebviewRuntimeNotInstalled);
@@ -4060,5 +4118,61 @@ mod deep_link_argument_tests {
     // below still matching.
     assert_eq!(filter(&["MYAPP://open"]), vec!["MYAPP://open".to_string()]);
     assert!(filter(&["myapp2://open", "myap://open"]).is_empty());
+  }
+}
+
+#[cfg(test)]
+mod win_main_tests {
+  use super::run_win_main;
+  use crate::sandbox::{
+    WindowsSandboxInfoTestGuard, has_windows_sandbox_info, windows_sandbox_info,
+  };
+  use std::ffi::c_void;
+
+  #[allow(dead_code)]
+  fn dummy_entry() {}
+
+  crate::cef_win_dll_entry_point!(dummy_entry);
+
+  #[test]
+  fn run_win_main_sets_and_clears_windows_sandbox_info() {
+    let _guard = WindowsSandboxInfoTestGuard::new(std::ptr::null_mut());
+    assert!(!has_windows_sandbox_info());
+
+    let sentinel = std::ptr::dangling_mut::<c_void>();
+    let mut ran = false;
+    // SAFETY: test-only non-null sentinel pointer; never dereferenced.
+    let exit_code = unsafe {
+      run_win_main(sentinel, || {
+        ran = true;
+        assert!(has_windows_sandbox_info());
+        assert_eq!(windows_sandbox_info(), sentinel);
+      })
+    };
+
+    assert_eq!(exit_code, 0);
+    assert!(ran);
+    assert!(!has_windows_sandbox_info());
+    assert!(windows_sandbox_info().is_null());
+  }
+
+  #[test]
+  fn run_win_main_clears_windows_sandbox_info_on_panic() {
+    let _guard = WindowsSandboxInfoTestGuard::new(std::ptr::null_mut());
+    let sentinel = std::ptr::dangling_mut::<c_void>();
+
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+      // SAFETY: test-only non-null sentinel pointer; never dereferenced.
+      unsafe {
+        run_win_main(sentinel, || {
+          assert!(has_windows_sandbox_info());
+          panic!("simulated entry failure");
+        });
+      }
+    }));
+
+    assert!(result.is_err());
+    assert!(!has_windows_sandbox_info());
+    assert!(windows_sandbox_info().is_null());
   }
 }

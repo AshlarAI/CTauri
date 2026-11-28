@@ -617,6 +617,11 @@ pub struct WindowsSettings {
   /// should not be required to install the Visual C++ Redistributable. This can also be useful
   /// when `static_vc_runtime` is set to `false`.
   pub bundle_vc_runtime: bool,
+  /// Whether CEF Windows sandbox packaging (`bootstrap.exe` + `cdylib` `.dll` + `.exe.manifest`) is enabled.
+  pub cef_windows_sandbox: bool,
+  /// Path to the compiled application `cdylib` (`.dll`) hosted by CEF `bootstrap.exe`
+  /// when [`Self::cef_windows_sandbox`] is enabled.
+  pub cef_cdylib_path: Option<PathBuf>,
 }
 
 impl WindowsSettings {
@@ -644,6 +649,8 @@ mod _default {
         sign_command: None,
         minimum_webview2_version: None,
         bundle_vc_runtime: false,
+        cef_windows_sandbox: false,
+        cef_cdylib_path: None,
       }
     }
   }

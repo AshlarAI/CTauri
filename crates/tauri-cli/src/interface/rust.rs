@@ -144,6 +144,7 @@ pub struct Rust {
   config_features: Vec<String>,
   available_targets: Option<Vec<RustupTarget>>,
   main_binary_name: Option<String>,
+  cef_windows_sandbox: bool,
 }
 
 impl Rust {
@@ -187,6 +188,7 @@ impl Rust {
       config_features: config.build.features.clone().unwrap_or_default(),
       main_binary_name: config.main_binary_name.clone(),
       available_targets: None,
+      cef_windows_sandbox: config.bundle.cef.windows_sandbox,
     })
   }
 
@@ -527,6 +529,12 @@ impl Rust {
       }
     } else {
       args.push("--bins".into());
+      if self.cef_windows_sandbox
+        && matches!(self.app_settings.target_platform, TargetPlatform::Windows)
+        && !args.contains(&"--lib".into())
+      {
+        args.push("--lib".into());
+      }
     }
   }
 
@@ -764,6 +772,15 @@ pub struct CargoPackageSettings {
   pub default_run: Option<String>,
 }
 
+/// The library target settings in `Cargo.toml`.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+struct LibSettings {
+  name: Option<String>,
+  #[allow(dead_code)]
+  crate_type: Option<Vec<String>>,
+}
+
 /// The Cargo settings (Cargo.toml root descriptor).
 #[derive(Clone, Debug, Deserialize)]
 struct CargoSettings {
@@ -775,6 +792,8 @@ struct CargoSettings {
   ///
   /// it's present if the read Cargo.toml belongs to a workspace root.
   workspace: Option<WorkspaceSettings>,
+  /// the library target configuration.
+  lib: Option<LibSettings>,
   /// the binary targets configuration.
   bin: Option<Vec<BinarySettings>>,
 }
@@ -917,6 +936,11 @@ impl AppSettings for RustAppSettings {
       arch64bits,
       &options.args,
     )?;
+
+    if settings.windows.cef_windows_sandbox {
+      let out_dir = self.out_dir(options, tauri_dir)?;
+      settings.windows.cef_cdylib_path = Some(self.cef_cdylib_path(&out_dir));
+    }
 
     settings.macos.skip_stapling = options.skip_stapling;
 
@@ -1222,6 +1246,20 @@ impl RustAppSettings {
 
   pub fn out_dir(&self, options: &Options, tauri_dir: &Path) -> crate::Result<PathBuf> {
     get_target_dir(self.target(options), options, tauri_dir)
+  }
+
+  /// Resolves the expected Cargo-built Windows `cdylib` (`.dll`) path inside `out_dir`.
+  pub(crate) fn cef_cdylib_path(&self, out_dir: &Path) -> PathBuf {
+    let lib_crate_name = self
+      .cargo_settings
+      .lib
+      .as_ref()
+      .and_then(|lib| lib.name.as_deref())
+      .map(str::to_owned)
+      .or_else(|| self.lib_name())
+      .unwrap_or_else(|| self.cargo_package_settings.name.clone())
+      .replace('-', "_");
+    out_dir.join(format!("{lib_crate_name}.dll"))
   }
 }
 
@@ -1681,6 +1719,9 @@ pub(crate) fn tauri_config_to_bundle_settings(
       minimum_webview2_version: runtime
         .minimum_webview2_version(config.windows.minimum_webview2_version),
       bundle_vc_runtime: config.windows.bundle_vc_runtime,
+      cef_windows_sandbox: runtime
+        .cef_windows_sandbox(config.cef.windows_sandbox, &settings.target_triple),
+      cef_cdylib_path: None,
     },
     license: config.license.or_else(|| {
       settings
@@ -2121,5 +2162,41 @@ mod tests {
         PathBuf::from("/path/to/env/dir/x86_64-pc-windows-msvc/release")
       );
     }
+  }
+
+  #[test]
+  fn cef_cdylib_path_uses_explicit_lib_name_or_sanitized_package_name() {
+    let out_dir = PathBuf::from("target/x86_64-pc-windows-msvc/release");
+
+    let (_temp_explicit, explicit_settings) = app_settings_with_manifest(
+      r#"
+      [package]
+      name = "bricks-desktop"
+      version = "0.1.0"
+
+      [lib]
+      name = "bricks_desktop_lib"
+      crate-type = ["staticlib", "cdylib", "rlib"]
+    "#,
+    );
+    assert_eq!(
+      explicit_settings.cef_cdylib_path(&out_dir),
+      out_dir.join("bricks_desktop_lib.dll")
+    );
+
+    let (_temp_default, default_settings) = app_settings_with_manifest(
+      r#"
+      [package]
+      name = "bricks-desktop"
+      version = "0.1.0"
+
+      [lib]
+      crate-type = ["cdylib"]
+    "#,
+    );
+    assert_eq!(
+      default_settings.cef_cdylib_path(&out_dir),
+      out_dir.join("bricks_desktop.dll")
+    );
   }
 }

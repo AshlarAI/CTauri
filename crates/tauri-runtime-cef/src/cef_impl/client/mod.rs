@@ -34,7 +34,7 @@ pub(crate) use drag::{
   DragDropEventTarget, DragDropScriptEvent, DragDropState, WebDragDropResourceRequestHandler,
   WebDragDropResourceRequestHandlerArgs, drag_drop_initialization_script, event_from_script_event,
 };
-use keyboard::TauriCefKeyboardHandler;
+use keyboard::{TauriCefKeyboardHandler, TauriCefKeyboardHandlerArgs};
 use life_span::{TauriCefChildLifeSpanHandler, TauriCefChildLifeSpanHandlerArgs};
 use load::TauriCefLoadHandler;
 pub(crate) use permission::PermissionRequestHandler;
@@ -85,6 +85,7 @@ wrap_with_args! {
     initial_url: Option<String>,
     devtools_enabled: bool,
     zoom_hotkeys_enabled: bool,
+    reload_hotkeys_enabled: bool,
     allowed_chrome_commands: Vec<crate::ChromeCommandGroup>,
     drag_drop_event_target: DragDropEventTarget,
     drag_drop_handler_enabled: bool,
@@ -140,6 +141,7 @@ wrap_with_args! {
       let label = self.label.clone();
       let devtools_enabled = self.devtools_enabled;
       let zoom_hotkeys_enabled = self.zoom_hotkeys_enabled;
+      let reload_hotkeys_enabled = self.reload_hotkeys_enabled;
       // A CEF-owned popup is a real Chrome window, not an app window, so it keeps the
       // opener's allowances rather than being locked down harder than its opener.
       let allowed_chrome_commands = self.allowed_chrome_commands.clone();
@@ -159,6 +161,7 @@ wrap_with_args! {
           initial_url: None,
           devtools_enabled,
           zoom_hotkeys_enabled,
+          reload_hotkeys_enabled,
           allowed_chrome_commands: allowed_chrome_commands.clone(),
           drag_drop_event_target: target,
           drag_drop_handler_enabled: false,
@@ -255,7 +258,13 @@ wrap_with_args! {
     }
 
     fn keyboard_handler(&self) -> Option<KeyboardHandler> {
-      Some(TauriCefKeyboardHandler::new(self.devtools_enabled))
+      Some(TauriCefKeyboardHandler::build(
+        TauriCefKeyboardHandlerArgs {
+          devtools_enabled: self.devtools_enabled,
+          reload_hotkeys_enabled: self.reload_hotkeys_enabled,
+          frame_navigation_state: self.frame_navigation_state.clone(),
+        },
+      ))
     }
 
     fn command_handler(&self) -> Option<CommandHandler> {
@@ -264,6 +273,7 @@ wrap_with_args! {
         context: self.context.clone(),
         devtools_enabled: self.devtools_enabled,
         zoom_hotkeys_enabled: self.zoom_hotkeys_enabled,
+        reload_hotkeys_enabled: self.reload_hotkeys_enabled,
         allowed_chrome_commands: self.allowed_chrome_commands.clone(),
         frame_navigation_state: self.frame_navigation_state.clone(),
       }))

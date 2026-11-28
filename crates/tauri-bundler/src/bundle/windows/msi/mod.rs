@@ -7,6 +7,7 @@ use crate::{
   bundle::{
     settings::{Arch, Settings},
     windows::{
+      cef_sandbox::{CefWindowsSandboxPayload, prepare_cef_windows_sandbox_for_settings},
       sign::{should_sign, try_sign},
       util::{
         WIX_OUTPUT_FOLDER_NAME, WIX_UPDATER_OUTPUT_FOLDER_NAME, download_webview2_bootstrapper,
@@ -378,6 +379,7 @@ fn run_candle(
   cwd: &Path,
   wxs_file_path: PathBuf,
   extensions: Vec<PathBuf>,
+  main_binary_path: &Path,
 ) -> crate::Result<()> {
   let arch = match settings.binary_arch() {
     Arch::X86_64 => "x64",
@@ -390,16 +392,11 @@ fn run_candle(
     }
   };
 
-  let main_binary = settings.main_binary()?;
-
   let mut args = vec![
     "-arch".to_string(),
     arch.to_string(),
     wxs_file_path.to_string_lossy().to_string(),
-    format!(
-      "-dSourceDir={}",
-      display_path(settings.binary_path(main_binary))
-    ),
+    format!("-dSourceDir={}", display_path(main_binary_path)),
   ];
 
   if settings
@@ -647,7 +644,9 @@ pub fn build_wix_app_installer(
   let binaries_json = to_json(binaries);
   data.insert("binaries", binaries_json);
 
-  let resources = generate_resource_data(settings)?;
+  let sandbox_payload = prepare_cef_windows_sandbox_for_settings(settings)?;
+
+  let resources = generate_resource_data(settings, sandbox_payload.as_ref())?;
   let (resources_wix_string, files_ids) = resources.render_wix(None)?;
 
   data.insert("resources", to_json(resources_wix_string));
@@ -657,12 +656,14 @@ pub fn build_wix_app_installer(
   data.insert("merge_modules", to_json(merge_modules));
 
   // Note: `main_binary_name` is not used in our template but we keep it as it is potentially useful for custom templates
-  let main_binary_name = settings.main_binary_name()?;
+  let (main_binary_name, main_binary_path) = if let Some(payload) = &sandbox_payload {
+    (payload.product_name.as_str(), payload.exe_path.clone())
+  } else {
+    let main_binary = settings.main_binary()?;
+    (settings.main_binary_name()?, settings.binary_path(main_binary))
+  };
   data.insert("main_binary_name", to_json(main_binary_name));
-
-  let main_binary = settings.main_binary()?;
-  let main_binary_path = settings.binary_path(main_binary);
-  data.insert("main_binary_path", to_json(main_binary_path));
+  data.insert("main_binary_path", to_json(&main_binary_path));
 
   // copy icon from `settings.windows().icon_path` folder to resource folder near msi
   #[allow(deprecated)]
@@ -825,7 +826,14 @@ pub fn build_wix_app_installer(
     for ext in &extensions {
       fragment_extensions.insert(ext.clone());
     }
-    run_candle(settings, &wix_toolset_path, &output_path, path, extensions)?;
+    run_candle(
+      settings,
+      &wix_toolset_path,
+      &output_path,
+      path,
+      extensions,
+      &main_binary_path,
+    )?;
   }
 
   let mut output_paths = Vec::new();
@@ -994,7 +1002,10 @@ fn get_merge_modules(settings: &Settings) -> crate::Result<Vec<MergeModule>> {
 }
 
 /// Generates the data required for the resource bundling on wix
-fn generate_resource_data(settings: &Settings) -> crate::Result<ResourceDirectory> {
+fn generate_resource_data(
+  settings: &Settings,
+  sandbox_payload: Option<&CefWindowsSandboxPayload>,
+) -> crate::Result<ResourceDirectory> {
   let cwd = std::env::current_dir()?;
 
   let mut root_resource_directory = ResourceDirectory::default();
@@ -1114,6 +1125,9 @@ fn generate_resource_data(settings: &Settings) -> crate::Result<ResourceDirector
 
     let mut cef_files = Vec::with_capacity(cef_filenames.len());
     for f in cef_filenames {
+      if sandbox_payload.is_some() && (f == "bootstrap.exe" || f == "bootstrapc.exe") {
+        continue;
+      }
       let from = cef_path.join(f);
       let path = dunce::simplified(&project_out.join(f)).to_path_buf();
       fs::copy(&from, &path).fs_context("failed to copy CEF file for MSI bundle", from)?;
@@ -1121,6 +1135,11 @@ fn generate_resource_data(settings: &Settings) -> crate::Result<ResourceDirector
         try_sign(&path, settings)?;
       }
       cef_files.push(ResourceFile::new(path, None));
+    }
+
+    if let Some(payload) = sandbox_payload {
+      cef_files.push(ResourceFile::new(payload.dll_path.clone(), None));
+      cef_files.push(ResourceFile::new(payload.manifest_path.clone(), None));
     }
 
     for f in &cef_files {

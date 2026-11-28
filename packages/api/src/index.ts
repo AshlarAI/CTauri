@@ -33,6 +33,7 @@ import * as dpi from './dpi'
 import * as event from './event'
 import * as globalShortcut from './globalShortcut'
 import * as image from './image'
+import * as keepAwake from './keepAwake'
 import * as menu from './menu'
 import * as mocks from './mocks'
 import * as notification from './notification'
@@ -56,6 +57,7 @@ export {
   event,
   globalShortcut,
   image,
+  keepAwake,
   menu,
   mocks,
   notification,

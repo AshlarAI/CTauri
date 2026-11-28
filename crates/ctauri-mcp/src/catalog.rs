@@ -15,7 +15,7 @@ pub struct GuideTopic {
   pub content: &'static str,
 }
 
-/// Metadata for one of the 10 native built-in CTauri plugins.
+/// Metadata for one of the 11 native built-in CTauri plugins.
 #[derive(Debug, Clone, Copy, Serialize)]
 pub struct PluginInfo {
   pub name: &'static str,
@@ -58,7 +58,7 @@ Internal crate names (`tauri`, `tauri-runtime-cef`, `tauri-build`, `tauri-macros
 
 ## Runtime & Plugin Scope
 - All runtime stabilization and features target **CEF (`tauri-runtime-cef`)** on **macOS ARM64** and **Windows** (`tauri-runtime-wry` is left untouched).
-- All 10 standard plugins (`dialog`, `opener`, `single-instance`, `window-state`, `notification`, `clipboard-manager`, `global-shortcut`, `deep-link`, `autostart`, `updater`) live natively inside `crates/tauri/src/` behind Cargo features with automatic `core:<plugin>:*` ACL permissions and `@tauri-apps/api/*` TypeScript bindings (no `plugins-workspace` dependencies).
+- All 11 standard plugins (`dialog`, `opener`, `single-instance`, `window-state`, `notification`, `clipboard-manager`, `global-shortcut`, `deep-link`, `autostart`, `keep-awake`, `updater`) live natively inside `crates/tauri/src/` behind Cargo features with automatic `core:<plugin>:*` ACL permissions and `@tauri-apps/api/*` TypeScript bindings (no `plugins-workspace` dependencies).
 "#,
   },
   GuideTopic {
@@ -92,6 +92,12 @@ fn main() {
 ```
 
 You can also pass `.browser_runtime_style(RuntimeStyle::Chrome)` on `WebviewWindowBuilder` (the default style this runtime targets).
+
+To block native browser reload shortcuts (`F5`, `Ctrl+F5`, `Ctrl/Cmd+R`, `Ctrl/Cmd+Shift+R`, `Cmd+Opt+R`) and Chromium reload commands (`IDC_RELOAD*`, `IDC_CONTENT_CONTEXT_RELOADFRAME`) in release builds while keeping DevTools popups working:
+```rust
+.runtime(tauri_runtime_cef::Cef::default().disable_reload_shortcuts(!cfg!(debug_assertions)))
+```
+Per-window control is also available via `WebviewWindowBuilderCefExt::disable_reload_shortcuts(bool)` / `.reload_hotkeys(bool)` (and `WebviewBuilderCefExt`).
 
 ## 3. `CEF_PATH` Distribution Caching & `cargo-tauri` v3 CLI
 `tauri-cli` (`3.0.0-alpha.6`) resolves `CEF_PATH` for `cef-dll-sys` builds:
@@ -141,9 +147,14 @@ Code that calls `window.with_webview(|wv| ...)` and casts `wv.inner()` to `WKWeb
 ## DPI Scaling
 - `crates/tauri-runtime-cef/src/window.rs` converts logical/physical sizes, bounds, and positions using `monitor.scale_factor()` (`to_physical::<i32>` / `to_physical::<u32>`) and serves `WindowMessage::ScaleFactor` / `window.scale_factor()`.
 
-## Sandbox Notes (`crates/tauri-runtime-cef/src/sandbox.rs`)
-- On Windows, Chromium's sandbox requires a `sandbox_info` pointer from `cef_sandbox_info_create()` passed to both `CefExecuteProcess` and `CefInitialize`.
-- CTauri currently passes a null `sandbox_info` pointer, so CEF automatically sets `CefSettings.no_sandbox` and appends `--no-sandbox` on Windows regardless of `SandboxPolicy`.
+## Windows Chromium Sandbox (`bootstrap.exe` + DLL `RunWinMain`)
+- On Windows, Chromium's sandbox requires CEF's `bootstrap.exe` host executable to create `sandbox_info` and invoke `RunWinMain` inside `<ProductName>.dll` (`cdylib`).
+- **Opt-in configuration**:
+  1. Set `"bundle": { "cef": { "windowsSandbox": true } }` in `tauri.windows.conf.json`.
+  2. Export the DLL entry point in `src-tauri/src/lib.rs` with `tauri_runtime_cef::cef_win_dll_entry_point!(run);` (a no-op on non-Windows targets).
+  3. Ensure `src-tauri/Cargo.toml` defines `crate-type = ["staticlib", "cdylib", "rlib"]`.
+- **Bundling & signing**: `tauri-cli` builds both `--bins` and `--lib`, and `tauri-bundler` stages `<ProductName>.exe` verbatim from CEF's `bootstrap.exe` (skipping `rcedit` to keep its Authenticode/sandbox layout intact), alongside `<ProductName>.dll` and `<ProductName>.exe.manifest`, signing both `.exe` and `.dll`.
+- **Fallback**: When `windowsSandbox` is `false` (default) or running a standalone `.exe` without `bootstrap.exe`, `sandbox_info` is null and CTauri automatically enables `CefSettings.no_sandbox` / `--no-sandbox`.
 "#,
   },
   GuideTopic {
@@ -431,6 +442,19 @@ pub const PLUGINS: &[PluginInfo] = &[
     cef_notes: "Backed by auto-launch; `core:autostart:default` only grants `is_enabled` (enable/disable require explicit ACL grants).",
   },
   PluginInfo {
+    name: "keep-awake",
+    cargo_feature: "keep-awake",
+    rust_module: "tauri::keep_awake",
+    extension_trait: "tauri::keep_awake::KeepAwakeExt",
+    plugin_init: "Auto-registered when `keep-awake` feature is enabled on `tauri`",
+    key_methods: &[
+      "app.keep_awake().set(active: bool) -> Result<()>",
+      "app.keep_awake().active() -> bool",
+    ],
+    js_import: "@tauri-apps/api/keepAwake (setKeepAwake, isKeepAwakeActive)",
+    cef_notes: "Prevents system idle sleep with automatic release on Drop/exit. macOS spawns `/usr/bin/caffeinate -i -w <pid>`; Windows runs `SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED)` / `ES_CONTINUOUS` on a dedicated OS thread via `mpsc`.",
+  },
+  PluginInfo {
     name: "updater",
     cargo_feature: "updater",
     rust_module: "tauri::updater",
@@ -621,6 +645,23 @@ pub const PERMISSIONS: &[PermissionInfo] = &[
     notes: "`core:autostart:default` only includes `allow-is-enabled`; add `core:autostart:allow-enable` / `allow-disable` if frontend toggling is needed.",
   },
   PermissionInfo {
+    plugin: "keep-awake",
+    default_identifier: Some("core:keep-awake:default"),
+    default_includes: &[
+      "core:keep-awake:allow-set",
+      "core:keep-awake:allow-active",
+    ],
+    allow_identifiers: &[
+      "core:keep-awake:allow-set",
+      "core:keep-awake:allow-active",
+    ],
+    deny_identifiers: &[
+      "core:keep-awake:deny-set",
+      "core:keep-awake:deny-active",
+    ],
+    notes: "Default set enables both `set` and `active` commands.",
+  },
+  PermissionInfo {
     plugin: "updater",
     default_identifier: Some("core:updater:default"),
     default_includes: &[
@@ -650,7 +691,7 @@ pub fn find_guide(topic: &str) -> Option<&'static GuideTopic> {
   GUIDE_TOPICS.iter().find(|entry| entry.id == topic)
 }
 
-/// Returns all matching plugins, or all 10 plugins when `plugin` is `None`.
+/// Returns all matching plugins, or all 11 plugins when `plugin` is `None`.
 pub fn query_plugins(plugin: Option<&str>) -> Result<Vec<&'static PluginInfo>, String> {
   match plugin {
     Some(name) => {
@@ -719,7 +760,7 @@ pub fn query_permissions(
   Ok((records, snippet))
 }
 
-/// Formats all 10 plugins as readable Markdown for MCP resource reads.
+/// Formats all 11 plugins as readable Markdown for MCP resource reads.
 pub fn format_plugins_markdown() -> String {
   let mut out = String::from("# CTauri Native Built-In Plugins\n\n");
   for p in PLUGINS {

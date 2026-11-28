@@ -162,6 +162,7 @@ windows = { version = "0.62", features = [
   "Win32_UI",
   "Win32_UI_WindowsAndMessaging",
   "Win32_System_LibraryLoader",
+  "Win32_System_Power",
   "Win32_Graphics_Gdi",
 ] }
 
@@ -242,6 +243,7 @@ clipboard-manager = ["dep:arboard"]
 global-shortcut = ["dep:global-hotkey"]
 deep-link = ["dep:winreg"]
 autostart = ["dep:auto-launch"]
+keep-awake = []
 updater = [
   "rustls-tls",
   "dep:minisign-verify",

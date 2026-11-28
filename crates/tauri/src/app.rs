@@ -1252,6 +1252,8 @@ impl<R: Runtime> App<R> {
     self.handle.plugin(crate::deep_link::plugin::init())?;
     #[cfg(all(desktop, feature = "autostart"))]
     self.handle.plugin(crate::autostart::plugin::init())?;
+    #[cfg(all(desktop, feature = "keep-awake"))]
+    self.handle.plugin(crate::keep_awake::plugin::init())?;
     #[cfg(all(desktop, feature = "updater"))]
     self.handle.plugin(crate::updater::plugin::init())?;
     Ok(())

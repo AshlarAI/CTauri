@@ -51,9 +51,39 @@ pub use cef::sys::CEF_API_VERSION_LAST;
 #[cfg(target_os = "macos")]
 pub use platform::macos::setup_application as prepare_macos_application;
 pub use runtime::*;
+pub use sandbox::{has_windows_sandbox_info, set_windows_sandbox_info};
 pub use tauri_ext::*;
 /// Marks the application entry point so non-browser CEF processes (renderer, GPU, ...) are handled.
 pub use tauri_macros::cef_entry_point;
 pub use webview::*;
 pub use window::{CefWindowDispatcher, NativeWindowToken};
 pub use window_builder::WindowBuilderWrapper;
+
+/// Exports CEF's Windows `RunWinMain` DLL entry point for `bootstrap.exe`-hosted builds.
+///
+/// Invoke this macro in the application's library crate (`cdylib` + `rlib`) with the entry
+/// function (such as `run`). When packaged with CEF's `bootstrap.exe`, Windows launches the
+/// host executable which loads the application DLL, calls `RunWinMain` with Chromium's
+/// `sandbox_info` broker pointer, and delegates to [`run_win_main`].
+///
+/// On non-Windows targets this macro expands to nothing so `#[cef_entry_point]` on `main()`
+/// and cross-platform builds remain unaffected.
+#[macro_export]
+macro_rules! cef_win_dll_entry_point {
+  ($entry:expr $(,)?) => {
+    #[cfg(windows)]
+    #[unsafe(no_mangle)]
+    #[allow(non_snake_case)]
+    pub unsafe extern "system" fn RunWinMain(
+      _hinstance: *mut ::std::ffi::c_void,
+      _lp_cmd_line: *mut u16,
+      _n_cmd_show: i32,
+      sandbox_info: *mut ::std::ffi::c_void,
+      _cef_version_info: *mut ::std::ffi::c_void,
+    ) -> i32 {
+      // SAFETY: `sandbox_info` is provided by CEF's Windows `bootstrap.exe` host for the
+      // lifetime of `RunWinMain`.
+      unsafe { $crate::run_win_main(sandbox_info, $entry) }
+    }
+  };
+}

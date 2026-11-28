@@ -296,6 +296,13 @@ const PLUGINS: &[(&str, &[(&str, bool)])] = &[
     ],
   ),
   (
+    "core:keep-awake",
+    &[
+      ("set", true),
+      ("active", true),
+    ],
+  ),
+  (
     "core:updater",
     &[
       ("check", true),

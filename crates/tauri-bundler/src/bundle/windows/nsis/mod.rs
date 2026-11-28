@@ -7,6 +7,7 @@ use crate::{
   bundle::{
     settings::Arch,
     windows::{
+      cef_sandbox::{CefWindowsSandboxPayload, prepare_cef_windows_sandbox_for_settings},
       sign::{should_sign, sign_command, try_sign},
       util::{
         NSIS_OUTPUT_FOLDER_NAME, NSIS_UPDATER_OUTPUT_FOLDER_NAME, download_webview2_bootstrapper,
@@ -511,15 +512,20 @@ fn build_nsis_app_installer(
   }
   data.insert("language_files", to_json(language_files_paths));
 
-  let main_binary = settings.main_binary()?;
-  let main_binary_path = settings.binary_path(main_binary);
-  data.insert("main_binary_name", to_json(main_binary.name()));
+  let sandbox_payload = prepare_cef_windows_sandbox_for_settings(settings)?;
+  let (main_binary_name, main_binary_path) = if let Some(payload) = &sandbox_payload {
+    (payload.product_name.as_str(), payload.exe_path.clone())
+  } else {
+    let main_binary = settings.main_binary()?;
+    (main_binary.name(), settings.binary_path(main_binary))
+  };
+  data.insert("main_binary_name", to_json(main_binary_name));
   data.insert("main_binary_path", to_json(&main_binary_path));
 
   let out_file = "nsis-output.exe";
   data.insert("out_file", to_json(out_file));
 
-  let resources = generate_resource_data(settings)?;
+  let resources = generate_resource_data(settings, sandbox_payload.as_ref())?;
   let resources_dirs =
     std::collections::HashSet::<PathBuf>::from_iter(resources.values().map(|r| r.0.to_owned()));
 
@@ -808,7 +814,10 @@ fn handlebars_no_escape(
 
 /// BTreeMap<OriginalPath, (ParentOfTargetPath, TargetPath)>
 type ResourcesMap = BTreeMap<PathBuf, (PathBuf, PathBuf)>;
-fn generate_resource_data(settings: &Settings) -> crate::Result<ResourcesMap> {
+fn generate_resource_data(
+  settings: &Settings,
+  sandbox_payload: Option<&CefWindowsSandboxPayload>,
+) -> crate::Result<ResourcesMap> {
   let mut resources = ResourcesMap::new();
 
   let cwd = std::env::current_dir()?;
@@ -877,6 +886,9 @@ fn generate_resource_data(settings: &Settings) -> crate::Result<ResourcesMap> {
     ];
 
     for f in &cef_files {
+      if sandbox_payload.is_some() && (*f == "bootstrap.exe" || *f == "bootstrapc.exe") {
+        continue;
+      }
       let from = cef_path.join(f);
       let src_path = dunce::simplified(&project_out.join(f)).to_path_buf();
       fs::copy(&from, &src_path).fs_context("failed to copy CEF file for NSIS bundle", from)?;
@@ -885,6 +897,16 @@ fn generate_resource_data(settings: &Settings) -> crate::Result<ResourcesMap> {
       }
       added_resources.push(src_path.clone());
       resources.insert(src_path, (PathBuf::new(), PathBuf::from(f)));
+    }
+
+    if let Some(payload) = sandbox_payload {
+      for path in [&payload.dll_path, &payload.manifest_path] {
+        let target_name = path
+          .file_name()
+          .expect("CEF Windows sandbox payload file must have a filename");
+        added_resources.push(path.clone());
+        resources.insert(path.clone(), (PathBuf::new(), PathBuf::from(target_name)));
+      }
     }
 
     // TODO: locales?

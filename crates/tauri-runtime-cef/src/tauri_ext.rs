@@ -323,6 +323,22 @@ pub trait WebviewWindowBuilderCefExt {
   #[must_use]
   fn allow_chrome_commands<I: IntoIterator<Item = ChromeCommandGroup>>(self, groups: I) -> Self;
 
+  /// Controls whether native browser reload shortcuts (`F5`, `Ctrl+F5`, `Ctrl+R`, `Cmd+R`, etc.)
+  /// and Chrome reload commands are blocked on this webview.
+  ///
+  /// When `disable` is `true`, reload shortcuts and commands are suppressed for this webview
+  /// while leaving DevTools windows and programmatic [`Webview::reload`](tauri::Webview::reload)
+  /// calls unaffected. Defaults to `false` (reload shortcuts enabled).
+  #[must_use]
+  fn disable_reload_shortcuts(self, disable: bool) -> Self;
+
+  /// Sets whether native browser reload hotkeys and Chrome reload commands are enabled
+  /// on this webview.
+  ///
+  /// Defaults to `true`. Passing `false` is equivalent to `disable_reload_shortcuts(true)`.
+  #[must_use]
+  fn reload_hotkeys(self, enabled: bool) -> Self;
+
   /// Takes a last look at the CEF [`BrowserSettings`](cef::BrowserSettings) before the
   /// browser is created.
   ///
@@ -397,6 +413,20 @@ where
     self
   }
 
+  fn disable_reload_shortcuts(mut self, disable: bool) -> Self {
+    with_cef_webview_attributes(self.runtime_specific_attributes_mut(), |attributes| {
+      attributes.reload_hotkeys_enabled = !disable;
+    });
+    self
+  }
+
+  fn reload_hotkeys(mut self, enabled: bool) -> Self {
+    with_cef_webview_attributes(self.runtime_specific_attributes_mut(), |attributes| {
+      attributes.reload_hotkeys_enabled = enabled;
+    });
+    self
+  }
+
   fn with_browser_settings<F: Fn(&mut cef::BrowserSettings) + Send + Sync + 'static>(
     mut self,
     callback: F,
@@ -455,6 +485,22 @@ pub trait WebviewBuilderCefExt {
   #[must_use]
   fn allow_chrome_commands<I: IntoIterator<Item = ChromeCommandGroup>>(self, groups: I) -> Self;
 
+  /// Controls whether native browser reload shortcuts (`F5`, `Ctrl+F5`, `Ctrl+R`, `Cmd+R`, etc.)
+  /// and Chrome reload commands are blocked on this webview.
+  ///
+  /// When `disable` is `true`, reload shortcuts and commands are suppressed for this webview
+  /// while leaving DevTools windows and programmatic [`Webview::reload`](tauri::Webview::reload)
+  /// calls unaffected. Defaults to `false` (reload shortcuts enabled).
+  #[must_use]
+  fn disable_reload_shortcuts(self, disable: bool) -> Self;
+
+  /// Sets whether native browser reload hotkeys and Chrome reload commands are enabled
+  /// on this webview.
+  ///
+  /// Defaults to `true`. Passing `false` is equivalent to `disable_reload_shortcuts(true)`.
+  #[must_use]
+  fn reload_hotkeys(self, enabled: bool) -> Self;
+
   /// Takes a last look at the CEF [`BrowserSettings`](cef::BrowserSettings) before the
   /// browser is created.
   ///
@@ -507,6 +553,20 @@ where
     let groups = groups.into_iter().collect::<Vec<_>>();
     with_cef_webview_attributes(self.runtime_specific_attributes_mut(), |attributes| {
       attributes.allowed_chrome_commands = groups.clone();
+    });
+    self
+  }
+
+  fn disable_reload_shortcuts(mut self, disable: bool) -> Self {
+    with_cef_webview_attributes(self.runtime_specific_attributes_mut(), |attributes| {
+      attributes.reload_hotkeys_enabled = !disable;
+    });
+    self
+  }
+
+  fn reload_hotkeys(mut self, enabled: bool) -> Self {
+    with_cef_webview_attributes(self.runtime_specific_attributes_mut(), |attributes| {
+      attributes.reload_hotkeys_enabled = enabled;
     });
     self
   }

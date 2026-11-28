@@ -144,6 +144,18 @@ const ZOOM_COMMANDS: &[&CStr] = &[
   cef::resources::IDC_ZOOM_NORMAL,
 ];
 
+/// Commands that reload the page or a frame.
+///
+/// Blocked only when the webview disabled reload hotkeys (via
+/// `disable_reload_shortcuts(true)` or `reload_hotkeys(false)`).
+/// `WebviewDispatch::reload` calls `browser.reload()` directly and is unaffected.
+const RELOAD_COMMANDS: &[&CStr] = &[
+  cef::resources::IDC_RELOAD,
+  cef::resources::IDC_RELOAD_BYPASSING_CACHE,
+  cef::resources::IDC_RELOAD_CLEARING_CACHE,
+  cef::resources::IDC_CONTENT_CONTEXT_RELOADFRAME,
+];
+
 /// The IDC names of one [`ChromeCommandGroup`].
 fn group_commands(group: ChromeCommandGroup) -> &'static [&'static CStr] {
   match group {
@@ -165,17 +177,52 @@ struct BlockedCommands {
   groups: Vec<(ChromeCommandGroup, Vec<c_int>)>,
   devtools: Vec<c_int>,
   zoom: Vec<c_int>,
+  reload: Vec<c_int>,
+}
+
+impl BlockedCommands {
+  fn resolve_with(mut resolve: impl FnMut(&CStr) -> c_int) -> Self {
+    Self {
+      groups: ChromeCommandGroup::ALL
+        .iter()
+        .map(|group| {
+          (
+            *group,
+            command_ids_with(&[group_commands(*group)], &mut resolve),
+          )
+        })
+        .collect(),
+      devtools: command_ids_with(&[DEVTOOLS_COMMANDS], &mut resolve),
+      zoom: command_ids_with(&[ZOOM_COMMANDS], &mut resolve),
+      reload: command_ids_with(&[RELOAD_COMMANDS], &mut resolve),
+    }
+  }
+
+  fn blocks(
+    &self,
+    command_id: c_int,
+    allowed_chrome_commands: &[ChromeCommandGroup],
+    devtools_enabled: bool,
+    zoom_hotkeys_enabled: bool,
+    reload_hotkeys_enabled: bool,
+  ) -> bool {
+    self
+      .groups
+      .iter()
+      .filter(|(group, _)| !allowed_chrome_commands.contains(group))
+      .any(|(_, ids)| ids.contains(&command_id))
+      || (!devtools_enabled && self.devtools.contains(&command_id))
+      || (!zoom_hotkeys_enabled && self.zoom.contains(&command_id))
+      || (!reload_hotkeys_enabled && self.reload.contains(&command_id))
+  }
 }
 
 fn blocked_commands() -> &'static BlockedCommands {
   static COMMANDS: OnceLock<BlockedCommands> = OnceLock::new();
-  COMMANDS.get_or_init(|| BlockedCommands {
-    groups: ChromeCommandGroup::ALL
-      .iter()
-      .map(|group| (*group, command_ids(&[group_commands(*group)])))
-      .collect(),
-    devtools: command_ids(&[DEVTOOLS_COMMANDS]),
-    zoom: command_ids(&[ZOOM_COMMANDS]),
+  COMMANDS.get_or_init(|| {
+    BlockedCommands::resolve_with(|name| unsafe {
+      cef::sys::cef_id_for_command_id_name(name.as_ptr())
+    })
   })
 }
 
@@ -194,10 +241,16 @@ fn fullscreen_command() -> Option<c_int> {
 /// retired by a later Chromium stops being blocked rather than blocking whatever
 /// command -1 happens to reach.
 fn command_ids(groups: &[&[&CStr]]) -> Vec<c_int> {
+  command_ids_with(groups, &mut |name| unsafe {
+    cef::sys::cef_id_for_command_id_name(name.as_ptr())
+  })
+}
+
+fn command_ids_with(groups: &[&[&CStr]], resolve: &mut impl FnMut(&CStr) -> c_int) -> Vec<c_int> {
   groups
     .iter()
     .flat_map(|names| names.iter())
-    .map(|name| unsafe { cef::sys::cef_id_for_command_id_name(name.as_ptr()) })
+    .map(|name| resolve(name))
     .filter(|id| *id != -1)
     .collect()
 }
@@ -210,6 +263,7 @@ wrap_with_args! {
     context: RuntimeContext<T>,
     devtools_enabled: bool,
     zoom_hotkeys_enabled: bool,
+    reload_hotkeys_enabled: bool,
     allowed_chrome_commands: Vec<ChromeCommandGroup>,
     frame_navigation_state: crate::FrameNavigationState,
   }
@@ -283,7 +337,20 @@ wrap_with_args! {
     ) -> ::std::os::raw::c_int {
       // Answering 1 for everything else is load-bearing: the trait's own body
       // returns 0, so an unanswered command would be disabled.
-      if self.owns(browser) && self.blocks(command_id) { 0 } else { 1 }
+      if should_block_chrome_command(
+        &self.frame_navigation_state,
+        browser.map(|browser| browser.identifier()),
+        command_id,
+        blocked_commands(),
+        &self.allowed_chrome_commands,
+        self.devtools_enabled,
+        self.zoom_hotkeys_enabled,
+        self.reload_hotkeys_enabled,
+      ) {
+        0
+      } else {
+        1
+      }
     }
 
     fn is_chrome_page_action_icon_visible(
@@ -315,30 +382,156 @@ impl<T: UserEvent> TauriCefCommandHandler<T> {
   /// renderer sandbox, the command line lockdown, DevTools when the webview
   /// disabled them) is enforced elsewhere.
   fn owns(&self, browser: Option<&mut Browser>) -> bool {
-    browser
-      .map(|browser| {
-        self
-          .frame_navigation_state
-          .has_browser_id(browser.identifier())
-      })
-      .unwrap_or(false)
+    owns_browser_id(
+      &self.frame_navigation_state,
+      browser.map(|browser| browser.identifier()),
+    )
   }
 
   /// Whether this webview swallows `command_id`.
   ///
   /// Anything not named in the tables above runs unchanged: clipboard, find in
-  /// page, text selection, undo and redo and reload are all things an app window
-  /// legitimately uses. A group the webview named in
-  /// `allowed_chrome_commands` is skipped entirely, so its commands run the way
-  /// they would in a browser.
+  /// page, text selection, undo and redo (and reload when `reload_hotkeys_enabled`
+  /// is true) are all things an app window legitimately uses. A group the webview
+  /// named in `allowed_chrome_commands` is skipped entirely, so its commands run
+  /// the way they would in a browser.
   fn blocks(&self, command_id: c_int) -> bool {
-    let commands = blocked_commands();
-    commands
-      .groups
-      .iter()
-      .filter(|(group, _)| !self.allowed_chrome_commands.contains(group))
-      .any(|(_, ids)| ids.contains(&command_id))
-      || (!self.devtools_enabled && commands.devtools.contains(&command_id))
-      || (!self.zoom_hotkeys_enabled && commands.zoom.contains(&command_id))
+    blocked_commands().blocks(
+      command_id,
+      &self.allowed_chrome_commands,
+      self.devtools_enabled,
+      self.zoom_hotkeys_enabled,
+      self.reload_hotkeys_enabled,
+    )
+  }
+}
+
+fn owns_browser_id(
+  frame_navigation_state: &crate::FrameNavigationState,
+  browser_id: Option<i32>,
+) -> bool {
+  browser_id.is_some_and(|id| frame_navigation_state.has_browser_id(id))
+}
+
+fn should_block_chrome_command(
+  frame_navigation_state: &crate::FrameNavigationState,
+  browser_id: Option<i32>,
+  command_id: c_int,
+  commands: &BlockedCommands,
+  allowed_chrome_commands: &[ChromeCommandGroup],
+  devtools_enabled: bool,
+  zoom_hotkeys_enabled: bool,
+  reload_hotkeys_enabled: bool,
+) -> bool {
+  owns_browser_id(frame_navigation_state, browser_id)
+    && commands.blocks(
+      command_id,
+      allowed_chrome_commands,
+      devtools_enabled,
+      zoom_hotkeys_enabled,
+      reload_hotkeys_enabled,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  fn test_blocked_commands() -> BlockedCommands {
+    BlockedCommands::resolve_with(|name| {
+      if name == cef::resources::IDC_RELOAD {
+        33002
+      } else if name == cef::resources::IDC_RELOAD_BYPASSING_CACHE {
+        33007
+      } else if name == cef::resources::IDC_RELOAD_CLEARING_CACHE {
+        33009
+      } else if name == cef::resources::IDC_CONTENT_CONTEXT_RELOADFRAME {
+        50112
+      } else {
+        -1
+      }
+    })
+  }
+
+  fn owned_state(browser_id: i32) -> crate::FrameNavigationState {
+    let state = crate::FrameNavigationState::new();
+    state.on_frame_event(&crate::FrameEvent {
+      browser_id,
+      frame_id: "main".to_string(),
+      is_main: true,
+      kind: crate::FrameEventKind::Created,
+    });
+    state
+  }
+
+  #[test]
+  fn allows_reload_commands_when_reload_hotkeys_enabled() {
+    let commands = test_blocked_commands();
+    let state = owned_state(1);
+
+    for id in [33002, 33007, 33009, 50112] {
+      assert!(!should_block_chrome_command(
+        &state,
+        Some(1),
+        id,
+        &commands,
+        &[],
+        true,
+        false,
+        true,
+      ));
+    }
+  }
+
+  #[test]
+  fn blocks_reload_commands_on_owned_browser_when_disabled() {
+    let commands = test_blocked_commands();
+    let state = owned_state(1);
+
+    for id in [33002, 33007, 33009, 50112] {
+      assert!(should_block_chrome_command(
+        &state,
+        Some(1),
+        id,
+        &commands,
+        &[],
+        true,
+        false,
+        false,
+      ));
+    }
+
+    // Unrelated commands (e.g., copy / find) remain allowed.
+    assert!(!should_block_chrome_command(
+      &state,
+      Some(1),
+      99999,
+      &commands,
+      &[],
+      true,
+      false,
+      false,
+    ));
+  }
+
+  #[test]
+  fn passes_through_reload_commands_for_non_owned_browsers() {
+    let commands = test_blocked_commands();
+    let state = owned_state(1);
+
+    for foreign_browser in [Some(99), None] {
+      for id in [33002, 33007, 33009, 50112] {
+        assert!(!should_block_chrome_command(
+          &state,
+          foreign_browser,
+          id,
+          &commands,
+          &[],
+          true,
+          false,
+          false,
+        ));
+      }
+    }
   }
 }

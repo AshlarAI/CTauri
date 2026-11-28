@@ -360,13 +360,13 @@ fn resource_definitions() -> Value {
   resources.push(json!({
     "uri": "ctauri://plugins",
     "name": "CTauri Native Built-In Plugins",
-    "description": "Metadata, Cargo features, Rust traits, JS imports, and CEF notes for all 10 built-in CTauri plugins.",
+    "description": "Metadata, Cargo features, Rust traits, JS imports, and CEF notes for all 11 built-in CTauri plugins.",
     "mimeType": "text/markdown"
   }));
   resources.push(json!({
     "uri": "ctauri://permissions",
     "name": "CTauri Native Plugin ACL Permissions",
-    "description": "Exact core:<plugin>:* ACL identifiers and capabilities/default.json snippet for all 10 built-in plugins.",
+    "description": "Exact core:<plugin>:* ACL identifiers and capabilities/default.json snippet for all 11 built-in plugins.",
     "mimeType": "text/markdown"
   }));
 
@@ -395,14 +395,14 @@ fn tool_definitions() -> Value {
     },
     {
       "name": "ctauri_plugins",
-      "description": "Inspect Cargo features, Rust traits/methods, CEF notes, and @tauri-apps/api/* imports for CTauri's 10 built-in native plugins.",
+      "description": "Inspect Cargo features, Rust traits/methods, CEF notes, and @tauri-apps/api/* imports for CTauri's 11 built-in native plugins.",
       "inputSchema": {
         "type": "object",
         "properties": {
           "plugin": {
             "type": "string",
             "enum": plugin_names,
-            "description": "Optional plugin name; omit to list all 10 built-in plugins."
+            "description": "Optional plugin name; omit to list all 11 built-in plugins."
           }
         }
       }
@@ -416,7 +416,7 @@ fn tool_definitions() -> Value {
           "plugin": {
             "type": "string",
             "enum": plugin_names,
-            "description": "Optional plugin name; omit to include all 10 plugins."
+            "description": "Optional plugin name; omit to include all 11 plugins."
           }
         }
       }
@@ -668,7 +668,22 @@ mod tests {
     let plugins_json: Value =
       serde_json::from_str(plugins_resp["result"]["content"][0]["text"].as_str().unwrap())
         .unwrap();
-    assert_eq!(plugins_json["plugins"].as_array().unwrap().len(), 10);
+    assert_eq!(plugins_json["plugins"].as_array().unwrap().len(), 11);
+
+    let keep_awake_perms = handle_json_rpc_line(
+      r#"{"jsonrpc":"2.0","id":14,"method":"tools/call","params":{"name":"ctauri_permissions","arguments":{"plugin":"keep-awake"}}}"#,
+    )
+    .unwrap();
+    let keep_awake_json: Value = serde_json::from_str(
+      keep_awake_perms["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+      keep_awake_json["permissions"][0]["default_identifier"],
+      "core:keep-awake:default"
+    );
 
     let perms_resp = handle_json_rpc_line(
       r#"{"jsonrpc":"2.0","id":13,"method":"tools/call","params":{"name":"ctauri_permissions","arguments":{"plugin":"clipboard-manager"}}}"#,

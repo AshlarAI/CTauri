@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-License-Identifier: MIT
 
+pub mod cef_sandbox;
 #[cfg(target_os = "windows")]
 pub mod msi;
 
