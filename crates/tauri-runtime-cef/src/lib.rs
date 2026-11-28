@@ -23,6 +23,7 @@ mod frame_navigation;
 /// The languages the user asked their operating system for.
 mod locale;
 mod macros;
+pub mod mcp_bridge;
 mod offscreen;
 pub use offscreen::{CursorHandler, Offscreen, OffscreenView};
 mod platform;
@@ -36,6 +37,9 @@ mod switches;
 mod tauri_ext;
 mod webview;
 pub use devtools::{DevToolsMessageIdExhausted, allocate_devtools_message_id};
+pub use mcp_bridge::{
+  McpBridgeConfig, McpBridgeError, McpBridgeHandle, WebviewMcpBridgeExt, start_mcp_bridge,
+};
 pub use frame::{FrameEvent, FrameEventHandler, FrameEventKind};
 pub use frame_navigation::{FrameNavigationState, NativeDocumentToken};
 mod window;
