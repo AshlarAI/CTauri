@@ -14,8 +14,10 @@ mod acl;
 mod add;
 mod build;
 mod bundle;
+mod cef;
 mod completions;
 mod dev;
+mod doctor;
 mod error;
 mod helpers;
 mod icon;
@@ -165,6 +167,8 @@ enum Commands {
   Permission(acl::permission::Cli),
   Capability(acl::capability::Cli),
   Inspect(inspect::Cli),
+  Doctor(doctor::Options),
+  Cef(cef::Options),
 }
 
 fn format_error<I: CommandFactory>(err: clap::Error) -> clap::Error {
@@ -295,6 +299,8 @@ where
     Commands::Ios(c) => mobile::ios::command(c, cli.verbose)?,
     Commands::Migrate => migrate::command()?,
     Commands::Inspect(cli) => inspect::command(cli)?,
+    Commands::Doctor(options) => doctor::command(options)?,
+    Commands::Cef(options) => cef::command(options)?,
   }
 
   Ok(())

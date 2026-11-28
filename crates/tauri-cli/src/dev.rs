@@ -92,6 +92,16 @@ pub struct Options {
   #[clap(long, env = "TAURI_CLI_PORT")]
   pub port: Option<u16>,
 
+  /// Enable the native CEF CDP MCP bridge in development mode (`CTAURI_MCP_BRIDGE=1`).
+  #[clap(long)]
+  pub mcp: bool,
+  /// Optional port for the native CEF CDP MCP bridge (`CTAURI_MCP_PORT`). Defaults to ephemeral port 0.
+  #[clap(long)]
+  pub mcp_port: Option<u16>,
+  /// Force a full macOS `.app` CEF re-bundle instead of incremental binary updates.
+  #[clap(long)]
+  pub full_bundle: bool,
+
   #[clap(skip)]
   pub host: Option<IpAddr>,
 }

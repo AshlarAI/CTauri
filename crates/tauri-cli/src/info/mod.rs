@@ -314,7 +314,8 @@ pub fn command(options: Options) -> Result<()> {
   if let Some(tauri_dir) = &tauri_dir
     && let Ok(config) = crate::helpers::config::get_config(Target::current(), &[], tauri_dir)
   {
-    app.items.extend(app::items(&config, frontend_dir.as_ref()));
+    app.items
+      .extend(app::items(&config, frontend_dir.as_ref(), Some(tauri_dir.as_path())));
   };
 
   environment.display();

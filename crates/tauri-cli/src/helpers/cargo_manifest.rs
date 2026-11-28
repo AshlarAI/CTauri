@@ -42,12 +42,13 @@ pub enum CargoManifestDependency {
 
 #[derive(Deserialize)]
 pub struct CargoManifestPackage {
-  pub version: String,
+  pub version: Option<toml::Value>,
 }
 
 #[derive(Deserialize)]
 pub struct CargoManifest {
   pub package: CargoManifestPackage,
+  #[serde(default)]
   pub dependencies: HashMap<String, CargoManifestDependency>,
 }
 
@@ -191,7 +192,8 @@ pub fn crate_version(
             let v = fs::read_to_string(manifest_path)
               .ok()
               .and_then(|m| toml::from_str::<CargoManifest>(&m).ok())
-              .map(|m| m.package.version);
+              .and_then(|m| m.package.version)
+              .and_then(|v| v.as_str().map(ToString::to_string));
             version.version = v;
             version.path = Some(p);
           } else if let Some(g) = p.git {

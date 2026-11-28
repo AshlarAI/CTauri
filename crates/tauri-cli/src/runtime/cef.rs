@@ -117,22 +117,22 @@ pub(crate) fn resolved_crate_paths(
   workspace_dir: &Path,
   target: &str,
 ) -> crate::Result<(PathBuf, PathBuf)> {
-  let output = Command::new("cargo")
-    .args([
-      "metadata",
-      "--locked",
-      "--format-version",
-      "1",
-      "--all-features",
-      "--filter-platform",
-      target,
-    ])
-    .current_dir(workspace_dir)
-    .output()
-    .map_err(|error| Error::CommandFailed {
-      command: "cargo metadata".into(),
-      error,
-    })?;
+  let run_metadata = |extra_args: &[&str]| {
+    Command::new("cargo")
+      .args(["metadata", "--format-version", "1"])
+      .args(extra_args)
+      .current_dir(workspace_dir)
+      .output()
+      .map_err(|error| Error::CommandFailed {
+        command: "cargo metadata".into(),
+        error,
+      })
+  };
+
+  let mut output = run_metadata(&["--filter-platform", target])?;
+  if !output.status.success() {
+    output = run_metadata(&[])?;
+  }
   if !output.status.success() {
     return Err(Error::CommandFailed {
       command: "cargo metadata".into(),

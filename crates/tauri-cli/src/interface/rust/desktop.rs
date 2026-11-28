@@ -117,8 +117,17 @@ pub fn run_dev<F: Fn(Option<i32>, ExitReason) + Send + Sync + 'static>(
       );
     }
   }
+  let mcp_enabled = options.mcp;
+  let mcp_port = options.mcp_port;
   let mut dev_cmd = cargo_command(true, options, available_targets, config_features)?;
   let runner = dev_cmd.get_program().to_string_lossy().into_owned();
+
+  if mcp_enabled {
+    dev_cmd.env("CTAURI_MCP_BRIDGE", "1");
+    if let Some(port) = mcp_port {
+      dev_cmd.env("CTAURI_MCP_PORT", port.to_string());
+    }
+  }
 
   dev_cmd
     .env(

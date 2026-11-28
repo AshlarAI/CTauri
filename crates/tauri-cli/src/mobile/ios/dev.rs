@@ -132,6 +132,9 @@ impl From<Options> for DevOptions {
       no_dev_server: options.no_dev_server,
       no_dev_server_wait: options.no_dev_server_wait,
       port: options.port,
+      mcp: false,
+      mcp_port: None,
+      full_bundle: false,
       host: options.host.0.unwrap_or_default(),
     }
   }

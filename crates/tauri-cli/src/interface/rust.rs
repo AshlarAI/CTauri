@@ -60,6 +60,9 @@ pub struct Options {
   pub no_watch: bool,
   pub skip_stapling: bool,
   pub additional_watch_folders: Vec<PathBuf>,
+  pub mcp: bool,
+  pub mcp_port: Option<u16>,
+  pub full_bundle: bool,
 }
 
 impl From<crate::build::Options> for Options {
@@ -74,6 +77,9 @@ impl From<crate::build::Options> for Options {
       no_watch: true,
       skip_stapling: options.skip_stapling,
       additional_watch_folders: Vec::new(),
+      mcp: false,
+      mcp_port: None,
+      full_bundle: false,
     }
   }
 }
@@ -104,6 +110,9 @@ impl From<crate::dev::Options> for Options {
       no_watch: options.no_watch,
       skip_stapling: false,
       additional_watch_folders: options.additional_watch_folders,
+      mcp: options.mcp,
+      mcp_port: options.mcp_port,
+      full_bundle: options.full_bundle,
     }
   }
 }

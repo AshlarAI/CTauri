@@ -14,11 +14,13 @@ use crate::{
     cargo,
     config::Target,
     npm::PackageManager,
+    plugins::{BuiltinPlugin, find_builtin_plugin},
   },
 };
 
 use serde_json::Value as JsonValue;
 use std::{fs, path::Path, process::Command};
+use toml_edit::{Array, DocumentMut, InlineTable, Item, TableLike, Value};
 
 #[derive(Debug, Parser)]
 #[clap(about = "Add a tauri plugin to the project")]
@@ -51,6 +53,19 @@ pub fn run(options: Options, dirs: &Dirs) -> Result<()> {
     .map(|(p, v)| (p, Some(v)))
     .unwrap_or((&options.plugin, None));
 
+  let git_ref = git_ref(
+    options.tag.as_deref(),
+    options.rev.as_deref(),
+    options.branch.as_deref(),
+  )?;
+
+  if version.is_none()
+    && git_ref.is_none()
+    && let Some(builtin) = find_builtin_plugin(plugin)
+  {
+    return add_builtin_plugin(builtin, dirs);
+  }
+
   let mut plugins = crate::helpers::plugins::known_plugins();
   let (metadata, is_known) = plugins
     .remove(plugin)
@@ -60,12 +75,6 @@ pub fn run(options: Options, dirs: &Dirs) -> Result<()> {
   let plugin_snake_case = plugin.replace('-', "_");
   let crate_name = format!("tauri-plugin-{plugin}");
   let npm_name = format!("@tauri-apps/plugin-{plugin}");
-
-  let git_ref = git_ref(
-    options.tag.as_deref(),
-    options.rev.as_deref(),
-    options.branch.as_deref(),
-  )?;
 
   if git_ref.is_some() {
     if !is_known {
@@ -223,6 +232,225 @@ pub fn run(options: Options, dirs: &Dirs) -> Result<()> {
   Ok(())
 }
 
+/// Enables one of CTauri's 10 built-in native plugins directly on `tauri` and `capabilities/default.json`.
+fn add_builtin_plugin(builtin: &BuiltinPlugin, dirs: &Dirs) -> Result<()> {
+  let manifest_path = dirs.tauri.join("Cargo.toml");
+  let manifest_str = fs::read_to_string(&manifest_path)
+    .fs_context("failed to read Cargo.toml", manifest_path.clone())?;
+
+  match enable_tauri_feature_in_manifest(&manifest_str, builtin.feature)? {
+    Some(updated) => {
+      fs::write(&manifest_path, updated)
+        .fs_context("failed to write Cargo.toml", manifest_path.clone())?;
+      log::info!(
+        action = "Enabled";
+        "built-in CTauri feature `{}` on `tauri` in {}",
+        builtin.feature,
+        dunce::simplified(&manifest_path).display()
+      );
+    }
+    None => {
+      log::info!(
+        "Built-in CTauri feature `{}` is already enabled on `tauri` in {}",
+        builtin.feature,
+        dunce::simplified(&manifest_path).display()
+      );
+    }
+  }
+
+  if let Some(permission) = builtin.default_permission {
+    add_permission_to_default_capability(dirs.tauri, permission)?;
+  }
+
+  if builtin.name == "updater" {
+    // not fatal: the feature is enabled by this point, and the developer can set the option by
+    // hand if we could not
+    if let Err(e) = enable_require_signed_version(dirs.tauri) {
+      log::warn!(
+        "Failed to enable `plugins > updater > requireSignedVersion`, set it manually: {e}"
+      );
+    }
+  }
+
+  print_builtin_usage(builtin);
+
+  Ok(())
+}
+
+fn add_feature_to_table<T: TableLike>(table: &mut T, feature: &str) -> Result<bool> {
+  let features_item = table
+    .entry("features")
+    .or_insert_with(|| Item::Value(Value::Array(Array::new())));
+  let arr = features_item.as_array_mut().ok_or_else(|| {
+    crate::Error::GenericError("`tauri.features` in Cargo.toml is not an array".into())
+  })?;
+  if arr.iter().any(|v| v.as_str() == Some(feature)) {
+    return Ok(false);
+  }
+  arr.push(feature);
+  Ok(true)
+}
+
+fn apply_feature_to_tauri_item(item: &mut Item, feature: &str) -> Result<bool> {
+  if let Some(table) = item.as_table_mut() {
+    add_feature_to_table(table, feature)
+  } else if let Some(val) = item.as_value_mut() {
+    match val {
+      Value::InlineTable(table) => add_feature_to_table(table, feature),
+      Value::String(version) => {
+        let mut inline = InlineTable::default();
+        inline.get_or_insert("version", version.value().as_str());
+        let mut features = Array::new();
+        features.push(feature);
+        inline.get_or_insert("features", Value::Array(features));
+        *inline.decor_mut() = version.decor().clone();
+        *val = Value::InlineTable(inline);
+        Ok(true)
+      }
+      _ => crate::error::bail!("Unsupported `tauri` dependency format in Cargo.toml"),
+    }
+  } else {
+    crate::error::bail!("Unsupported `tauri` dependency format in Cargo.toml")
+  }
+}
+
+/// Enables `feature` on the `tauri` dependency in a `Cargo.toml` document via `toml_edit`.
+///
+/// Returns `Ok(Some(updated_toml))` if the manifest changed, or `Ok(None)` if `feature` was
+/// already present.
+pub(crate) fn enable_tauri_feature_in_manifest(
+  manifest_str: &str,
+  feature: &str,
+) -> Result<Option<String>> {
+  let mut doc = manifest_str
+    .parse::<DocumentMut>()
+    .context("failed to parse Cargo.toml")?;
+
+  let mut found = false;
+  let mut changed = false;
+
+  let root = doc.as_table_mut();
+  if let Some(deps) = root
+    .get_mut("dependencies")
+    .and_then(|d| d.as_table_like_mut())
+    && let Some(item) = deps.get_mut("tauri")
+  {
+    found = true;
+    if apply_feature_to_tauri_item(item, feature)? {
+      changed = true;
+    }
+  }
+
+  if let Some(targets) = root.get_mut("target").and_then(|t| t.as_table_mut()) {
+    for (_, target_table) in targets.iter_mut() {
+      if let Some(deps) = target_table
+        .as_table_mut()
+        .and_then(|t| t.get_mut("dependencies"))
+        .and_then(|d| d.as_table_like_mut())
+        && let Some(item) = deps.get_mut("tauri")
+      {
+        found = true;
+        if apply_feature_to_tauri_item(item, feature)? {
+          changed = true;
+        }
+      }
+    }
+  }
+
+  if !found {
+    crate::error::bail!("Could not find `tauri` dependency in Cargo.toml");
+  }
+
+  if !changed {
+    return Ok(None);
+  }
+
+  Ok(Some(crate::interface::rust::manifest::serialize_manifest(
+    &doc,
+  )))
+}
+
+fn insert_permission_into_capability_json(json: &mut JsonValue, permission: &str) -> bool {
+  let Some(root) = json.as_object_mut() else {
+    return false;
+  };
+  let permissions = root
+    .entry("permissions")
+    .or_insert_with(|| JsonValue::Array(Vec::new()));
+  let Some(permissions) = permissions.as_array_mut() else {
+    return false;
+  };
+  let already_present = permissions.iter().any(|value| {
+    value.as_str() == Some(permission)
+      || value.get("identifier").and_then(|v| v.as_str()) == Some(permission)
+  });
+  if already_present {
+    return false;
+  }
+  permissions.push(JsonValue::String(permission.to_string()));
+  true
+}
+
+fn add_permission_to_default_capability(tauri_dir: &Path, permission: &str) -> Result<bool> {
+  let cap_path = tauri_dir.join("capabilities/default.json");
+  if !cap_path.exists() {
+    log::warn!(
+      "Couldn't find `{}`; add `\"{permission}\"` to your capability permissions manually.",
+      dunce::simplified(&cap_path).display()
+    );
+    return Ok(false);
+  }
+
+  let raw = fs::read_to_string(&cap_path)
+    .fs_context("failed to read capability file", cap_path.clone())?;
+  let mut json: JsonValue = serde_json::from_str(&raw)
+    .with_context(|| format!("failed to parse capability file {}", cap_path.display()))?;
+
+  if !insert_permission_into_capability_json(&mut json, permission) {
+    log::info!(
+      "Permission `{permission}` already present in {}",
+      dunce::simplified(&cap_path).display()
+    );
+    return Ok(false);
+  }
+
+  let mut serialized =
+    serde_json::to_string_pretty(&json).context("failed to serialize capability file")?;
+  serialized.push('\n');
+  fs::write(&cap_path, serialized)
+    .fs_context("failed to write capability file", cap_path.clone())?;
+  log::info!(
+    action = "Added";
+    "permission `{permission}` to {}",
+    dunce::simplified(&cap_path).display()
+  );
+
+  Ok(true)
+}
+
+fn print_builtin_usage(builtin: &BuiltinPlugin) {
+  println!();
+  println!(
+    "{} `{}` is built into CTauri (enabled via `tauri` feature `{}` and registered automatically by `tauri::Builder`).",
+    "CTauri plugin".bold().green(),
+    builtin.name.cyan(),
+    builtin.feature.cyan(),
+  );
+  println!("  {}: {}", "Rust module".bold(), builtin.rust_module.cyan());
+  if let Some(ts_import) = builtin.ts_import {
+    println!("  {}: {}", "TS import".bold(), ts_import.cyan());
+  } else {
+    println!(
+      "  {}: Rust-only / event-based (`single-instance://relaunch` via `{}`)",
+      "TS import".bold(),
+      "@tauri-apps/api/event".cyan()
+    );
+  }
+  if let Some(permission) = builtin.default_permission {
+    println!("  {}: \"{}\"", "ACL".bold(), permission.cyan());
+  }
+}
+
 /// Returns the single git ref given with `--tag`, `--rev` or `--branch`, if any.
 fn git_ref<'a>(
   tag: Option<&'a str>,
@@ -303,7 +531,10 @@ fn set_require_signed_version(config: &mut JsonValue) -> bool {
 
 #[cfg(test)]
 mod tests {
-  use super::{git_ref, set_require_signed_version};
+  use super::{
+    enable_tauri_feature_in_manifest, git_ref, insert_permission_into_capability_json,
+    set_require_signed_version,
+  };
   use serde_json::json;
 
   #[test]
@@ -355,5 +586,90 @@ mod tests {
     assert!(git_ref(Some("v2"), Some("abc"), None).is_err());
     assert!(git_ref(Some("v2"), None, Some("dev")).is_err());
     assert!(git_ref(None, Some("abc"), Some("dev")).is_err());
+  }
+
+  #[test]
+  fn injects_feature_when_tauri_is_version_string() {
+    let manifest = r#"[package]
+name = "app"
+version = "0.1.0"
+
+[dependencies]
+tauri = "3.0.0-alpha.6"
+"#;
+    let updated = enable_tauri_feature_in_manifest(manifest, "dialog")
+      .unwrap()
+      .expect("manifest should be updated");
+    let doc: toml_edit::DocumentMut = updated.parse().unwrap();
+    let tauri = doc["dependencies"]["tauri"].as_inline_table().unwrap();
+    assert_eq!(tauri.get("version").unwrap().as_str(), Some("3.0.0-alpha.6"));
+    let features = tauri.get("features").unwrap().as_array().unwrap();
+    assert_eq!(
+      features.iter().filter_map(|v| v.as_str()).collect::<Vec<_>>(),
+      vec!["dialog"]
+    );
+  }
+
+  #[test]
+  fn injects_feature_into_inline_table_and_avoids_duplicates() {
+    let manifest = r#"[dependencies]
+tauri = { version = "3.0.0-alpha.6", features = ["devtools"] }
+"#;
+    let updated = enable_tauri_feature_in_manifest(manifest, "opener")
+      .unwrap()
+      .expect("manifest should be updated");
+    let doc: toml_edit::DocumentMut = updated.parse().unwrap();
+    let features = doc["dependencies"]["tauri"]["features"].as_array().unwrap();
+    assert_eq!(
+      features.iter().filter_map(|v| v.as_str()).collect::<Vec<_>>(),
+      vec!["devtools", "opener"]
+    );
+
+    assert!(
+      enable_tauri_feature_in_manifest(&updated, "opener")
+        .unwrap()
+        .is_none()
+    );
+  }
+
+  #[test]
+  fn injects_feature_into_table_without_features_array() {
+    let manifest = r#"[dependencies.tauri]
+version = "3.0.0-alpha.6"
+"#;
+    let updated = enable_tauri_feature_in_manifest(manifest, "updater")
+      .unwrap()
+      .expect("manifest should be updated");
+    let doc: toml_edit::DocumentMut = updated.parse().unwrap();
+    let features = doc["dependencies"]["tauri"]["features"].as_array().unwrap();
+    assert_eq!(
+      features.iter().filter_map(|v| v.as_str()).collect::<Vec<_>>(),
+      vec!["updater"]
+    );
+  }
+
+  #[test]
+  fn adds_core_permission_without_duplicates() {
+    let mut cap = json!({
+      "identifier": "default",
+      "windows": ["main"],
+      "permissions": ["core:default"]
+    });
+    assert!(insert_permission_into_capability_json(
+      &mut cap,
+      "core:dialog:default"
+    ));
+    assert_eq!(
+      cap["permissions"],
+      json!(["core:default", "core:dialog:default"])
+    );
+    assert!(!insert_permission_into_capability_json(
+      &mut cap,
+      "core:dialog:default"
+    ));
+    assert_eq!(
+      cap["permissions"],
+      json!(["core:default", "core:dialog:default"])
+    );
   }
 }

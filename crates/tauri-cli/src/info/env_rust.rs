@@ -5,7 +5,10 @@
 use super::SectionItem;
 use super::Status;
 use colored::Colorize;
-use std::process::Command;
+use std::{
+  path::{Path, PathBuf},
+  process::Command,
+};
 
 fn component_version(component: &str) -> Option<(String, Status)> {
   Command::new(component)
@@ -91,5 +94,73 @@ pub fn items() -> Vec<SectionItem> {
               )
             }).into()
     }),
+    SectionItem::new().action(|| {
+      let env_cef = std::env::var_os("CEF_PATH").map(PathBuf::from);
+      let cache_cef = crate::runtime::cef::cef_path_env();
+      cef_path_status(env_cef.as_deref(), &cache_cef).into()
+    }),
   ]
+}
+
+pub(crate) fn cef_path_status(
+  env_cef_path: Option<&Path>,
+  default_cache_path: &Path,
+) -> (String, Status) {
+  if let Some(path) = env_cef_path {
+    if path.exists() {
+      (format!("CEF_PATH: {} (env)", path.display()), Status::Success)
+    } else {
+      (
+        format!("CEF_PATH: {} (env, path does not exist)", path.display()),
+        Status::Warning,
+      )
+    }
+  } else if default_cache_path.exists() {
+    (
+      format!(
+        "CEF_PATH: unset (cached at {})",
+        default_cache_path.display()
+      ),
+      Status::Success,
+    )
+  } else {
+    (
+      format!(
+        "CEF_PATH: unset (default cache: {})",
+        default_cache_path.display()
+      ),
+      Status::Neutral,
+    )
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::cef_path_status;
+  use crate::info::Status;
+
+  #[test]
+  fn reports_cef_path_env_and_cached_fallback() {
+    let dir = tempfile::tempdir().unwrap();
+    let existing = dir.path().join("cef");
+    std::fs::create_dir_all(&existing).unwrap();
+    let missing = dir.path().join("missing-cef");
+
+    let (desc, status) = cef_path_status(Some(&existing), &missing);
+    assert_eq!(status, Status::Success);
+    assert!(desc.contains("CEF_PATH:"));
+    assert!(desc.contains("(env)"));
+
+    let (desc, status) = cef_path_status(Some(&missing), &existing);
+    assert_eq!(status, Status::Warning);
+    assert!(desc.contains("path does not exist"));
+
+    let (desc, status) = cef_path_status(None, &existing);
+    assert_eq!(status, Status::Success);
+    assert!(desc.contains("cached at"));
+
+    let (desc, status) = cef_path_status(None, &missing);
+    assert_eq!(status, Status::Neutral);
+    assert!(desc.contains("default cache:"));
+  }
 }
