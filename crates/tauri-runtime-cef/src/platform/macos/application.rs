@@ -273,3 +273,24 @@ pub(crate) fn set_application_event_handler(
   app.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
   delegate
 }
+
+/// Synchronizes `NSApplication.appearance` with Tauri's app-wide theme so native
+/// menus, scrollbars, and AppKit chrome follow Light/Dark/System changes.
+pub(crate) fn set_application_theme(theme: Option<tauri_utils::Theme>) {
+  use objc2_app_kit::{NSAppearance, NSAppearanceNameAqua, NSAppearanceNameDarkAqua};
+
+  let Some(mtm) = MainThreadMarker::new() else {
+    return;
+  };
+  let app = NSApp(mtm);
+  let appearance = match theme {
+    Some(tauri_utils::Theme::Dark) => unsafe {
+      NSAppearance::appearanceNamed(NSAppearanceNameDarkAqua)
+    },
+    Some(tauri_utils::Theme::Light) => unsafe {
+      NSAppearance::appearanceNamed(NSAppearanceNameAqua)
+    },
+    _ => None,
+  };
+  app.setAppearance(appearance.as_deref());
+}

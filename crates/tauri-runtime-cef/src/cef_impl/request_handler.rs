@@ -338,6 +338,13 @@ wrap_with_args! {
       let url = Url::parse(&url).ok();
 
       if let Some(url) = url {
+        let data = read_request_body(request);
+        let mut headers = get_request_headers(request);
+        let range_header = headers
+          .get(http::header::RANGE)
+          .and_then(|v| v.to_str().ok())
+          .map(str::to_owned);
+
         let callback = ThreadSafe(callback.clone());
         let response_store = ThreadSafe(self.response.clone());
         let initialization_scripts = self.initialization_scripts.clone();
@@ -350,14 +357,52 @@ wrap_with_args! {
             .map(|ct| ct.to_lowercase().starts_with("text/html"))
             .unwrap_or(false);
 
-          let (parts, body) = response.into_parts();
+          let (mut parts, body) = response.into_parts();
           let body_bytes = body.into_owned();
-          let body_bytes = if is_html {
+          let mut body_bytes = if is_html {
             inject_scripts_into_html_body(&body_bytes, &initialization_scripts, is_main_frame)
               .unwrap_or(body_bytes)
           } else {
             body_bytes
           };
+
+          if !parts.headers.contains_key(http::header::ACCEPT_RANGES) {
+            parts.headers.insert(
+              http::header::ACCEPT_RANGES,
+              HeaderValue::from_static("bytes"),
+            );
+          }
+
+          if parts.status == http::StatusCode::OK
+            && !parts.headers.contains_key(http::header::CONTENT_RANGE)
+            && let Some(ref range_str) = range_header
+            && let Some(parsed) = parse_byte_range(range_str, body_bytes.len())
+          {
+            let total_len = body_bytes.len();
+            match parsed {
+              Ok((start, end)) => {
+                body_bytes = body_bytes[start..=end].to_vec();
+                parts.status = http::StatusCode::PARTIAL_CONTENT;
+                if let Ok(val) = HeaderValue::from_str(&format!("bytes {start}-{end}/{total_len}"))
+                {
+                  parts.headers.insert(http::header::CONTENT_RANGE, val);
+                }
+                if let Ok(val) = HeaderValue::from_str(&body_bytes.len().to_string()) {
+                  parts.headers.insert(http::header::CONTENT_LENGTH, val);
+                }
+              }
+              Err(()) => {
+                body_bytes.clear();
+                parts.status = http::StatusCode::RANGE_NOT_SATISFIABLE;
+                if let Ok(val) = HeaderValue::from_str(&format!("bytes */{total_len}")) {
+                  parts.headers.insert(http::header::CONTENT_RANGE, val);
+                }
+                parts
+                  .headers
+                  .insert(http::header::CONTENT_LENGTH, HeaderValue::from_static("0"));
+              }
+            }
+          }
 
           let mut response = http::Response::from_parts(parts, Cursor::new(body_bytes));
 
@@ -381,9 +426,6 @@ wrap_with_args! {
 
         let label = self.webview_label.clone();
         let handler = self.handler.clone();
-
-        let data = read_request_body(request);
-        let mut headers = get_request_headers(request);
 
         // The renderer can issue an IPC request before its execution context is
         // fully wired to the loader; in that window Chromium sends the request
@@ -486,7 +528,7 @@ wrap_with_args! {
       response.set_mime_type(Some(&mime_type.into()));
 
       if let Some(length) = response_length {
-        *length = -1;
+        *length = response_data.body().get_ref().len() as i64;
       }
 
       if let Some(redirect_url) = redirect_url {
@@ -636,15 +678,59 @@ fn get_request_headers(request: &mut Request) -> HeaderMap {
 
   // Iterate through all entries
   for (name, value) in map {
+    let Ok(header_name) = HeaderName::from_bytes(name.as_bytes()) else {
+      continue;
+    };
     for v in value {
-      headers.append(
-        HeaderName::from_bytes(name.as_bytes()).unwrap(),
-        HeaderValue::from_str(&v).unwrap(),
-      );
+      if let Ok(header_value) = HeaderValue::from_str(&v) {
+        headers.append(header_name.clone(), header_value);
+      }
     }
   }
 
   headers
+}
+
+/// Parses a single HTTP `Range: bytes=...` header against a body of length `total_len`.
+///
+/// Returns `None` if the header is not a single `bytes=` range, `Some(Ok((start, end)))`
+/// for a satisfiable inclusive byte range, or `Some(Err(()))` when the range is unsatisfiable
+/// (`416 Range Not Satisfiable`).
+fn parse_byte_range(header: &str, total_len: usize) -> Option<Result<(usize, usize), ()>> {
+  let spec = header.trim().strip_prefix("bytes=")?;
+  if spec.contains(',') {
+    return None;
+  }
+  let (start_str, end_str) = spec.split_once('-')?;
+  if total_len == 0 {
+    return Some(Err(()));
+  }
+  let start_str = start_str.trim();
+  let end_str = end_str.trim();
+
+  if start_str.is_empty() {
+    let suffix: usize = end_str.parse().ok()?;
+    if suffix == 0 {
+      return Some(Err(()));
+    }
+    let start = total_len.saturating_sub(suffix);
+    Some(Ok((start, total_len - 1)))
+  } else {
+    let start: usize = start_str.parse().ok()?;
+    if start >= total_len {
+      return Some(Err(()));
+    }
+    let end = if end_str.is_empty() {
+      total_len - 1
+    } else {
+      let parsed_end: usize = end_str.parse().ok()?;
+      if parsed_end < start {
+        return Some(Err(()));
+      }
+      parsed_end.min(total_len - 1)
+    };
+    Some(Ok((start, end)))
+  }
 }
 
 // ==== Renderer termination boundary ====
@@ -685,5 +771,19 @@ mod termination_tests {
     ] {
       assert_eq!(termination_reason(status), expected);
     }
+  }
+
+  #[test]
+  fn parses_http_byte_ranges() {
+    assert_eq!(parse_byte_range("bytes=0-9", 100), Some(Ok((0, 9))));
+    assert_eq!(parse_byte_range("bytes=10-", 100), Some(Ok((10, 99))));
+    assert_eq!(parse_byte_range("bytes=-25", 100), Some(Ok((75, 99))));
+    assert_eq!(parse_byte_range("bytes=-200", 100), Some(Ok((0, 99))));
+    assert_eq!(parse_byte_range("bytes=50-500", 100), Some(Ok((50, 99))));
+    assert_eq!(parse_byte_range("bytes=100-150", 100), Some(Err(())));
+    assert_eq!(parse_byte_range("bytes=20-10", 100), Some(Err(())));
+    assert_eq!(parse_byte_range("bytes=0-0", 0), Some(Err(())));
+    assert_eq!(parse_byte_range("bytes=0-1,2-3", 100), None);
+    assert_eq!(parse_byte_range("items=0-1", 100), None);
   }
 }

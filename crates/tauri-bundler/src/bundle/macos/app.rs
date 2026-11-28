@@ -124,8 +124,23 @@ pub fn bundle_project(settings: &Settings) -> crate::Result<Vec<PathBuf>> {
         &cef_framework_path,
         &mut sign_paths,
       );
+    } else {
+      let bundled_framework = bundle_directory.join("Frameworks").join(CEF_FRAMEWORK);
+      if !bundled_framework.exists() {
+        return Err(GenericError(format!(
+          "CEF runtime is enabled, but {} is missing from {}. Ensure CEF distribution embedding is configured before bundling.",
+          CEF_FRAMEWORK,
+          bundled_framework.display()
+        )));
+      }
     }
+
+    validate_cef_bundle(&bundle_directory, settings)?;
   }
+
+  // Canonicalize Info.plist files via Foundation (`plutil`) before signing so Chromium
+  // never rejects the bundle with `errSecCSInfoPlistFailed`.
+  canonicalize_bundle_plists(&bundle_directory)?;
 
   // Sign CEF nested code first (helper apps/framework internals), then top-level binaries.
   // Signing the main executable before CEF helpers causes codesign to fail with:
@@ -625,6 +640,7 @@ fn create_cef_helpers(bundle_directory: &Path, settings: &Settings) -> crate::Re
     plist.insert("LSUIElement".into(), "1".into());
 
     plist::Value::Dictionary(plist).to_file_xml(helper_contents.join("Info.plist"))?;
+    canonicalize_plist(&helper_contents.join("Info.plist"))?;
 
     let helper_exec = helper_macos.join(&helper_name);
     fs_utils::copy_file(&helper_binary, &helper_exec)?;
@@ -677,6 +693,81 @@ fn copy_cef_framework(bundle_directory: &Path, cef_path: &Path) -> crate::Result
   })?;
 
   Ok(framework_dst)
+}
+
+/// Canonicalizes a single `Info.plist` file using macOS `plutil` (Foundation XML1
+/// serialization) so `codesign` and Chromium never reject the bundle with
+/// `errSecCSInfoPlistFailed`.
+fn canonicalize_plist(path: &Path) -> crate::Result<()> {
+  if !path.exists() {
+    return Ok(());
+  }
+  #[cfg(target_os = "macos")]
+  {
+    let output = Command::new("/usr/bin/plutil")
+      .args(["-convert", "xml1"])
+      .arg(path)
+      .output()
+      .map_err(|e| GenericError(format!("failed to run plutil on {}: {e}", path.display())))?;
+    if !output.status.success() {
+      let stderr = String::from_utf8_lossy(&output.stderr);
+      return Err(GenericError(format!(
+        "plutil failed to canonicalize {}: {}",
+        path.display(),
+        stderr.trim()
+      )));
+    }
+  }
+  #[cfg(not(target_os = "macos"))]
+  {
+    let _ = path;
+  }
+  Ok(())
+}
+
+/// Canonicalizes the main app `Info.plist` and any helper app `Info.plist` files
+/// inside `Contents/Frameworks/*.app/Contents/Info.plist`.
+fn canonicalize_bundle_plists(bundle_directory: &Path) -> crate::Result<()> {
+  canonicalize_plist(&bundle_directory.join("Info.plist"))?;
+  let frameworks_dir = bundle_directory.join("Frameworks");
+  if frameworks_dir.is_dir()
+    && let Ok(entries) = fs::read_dir(&frameworks_dir)
+  {
+    for entry in entries.flatten() {
+      let p = entry.path();
+      if p.extension().and_then(|e| e.to_str()) == Some("app") {
+        canonicalize_plist(&p.join("Contents").join("Info.plist"))?;
+      }
+    }
+  }
+  Ok(())
+}
+
+/// Validates that the CEF framework and helper `.app` bundles are present inside
+/// the macOS `.app` bundle, failing `tauri build` explicitly rather than producing
+/// a broken bundle with exit code 0.
+fn validate_cef_bundle(bundle_directory: &Path, settings: &Settings) -> crate::Result<()> {
+  let frameworks_dir = bundle_directory.join("Frameworks");
+  let framework_dir = frameworks_dir.join(CEF_FRAMEWORK);
+  if !framework_dir.is_dir() {
+    return Err(GenericError(format!(
+      "CEF bundle validation failed: missing {}",
+      framework_dir.display()
+    )));
+  }
+
+  let main_binary_name = settings.main_binary_name()?;
+  for suffix in ["", " (GPU)", " (Renderer)", " (Plugin)", " (Alerts)"] {
+    let helper_app = frameworks_dir.join(format!("{main_binary_name} Helper{suffix}.app"));
+    if !helper_app.is_dir() {
+      return Err(GenericError(format!(
+        "CEF bundle validation failed: missing helper app {}",
+        helper_app.display()
+      )));
+    }
+  }
+
+  Ok(())
 }
 
 #[cfg(test)]

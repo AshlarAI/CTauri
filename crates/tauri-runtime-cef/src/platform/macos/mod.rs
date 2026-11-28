@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-License-Identifier: MIT
 
-mod application;
+pub(crate) mod application;
 mod dock;
 mod event_loop;
 mod fullscreen;

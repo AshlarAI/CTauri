@@ -1354,7 +1354,7 @@ impl<T: UserEvent> Drop for MainThreadDispatchGuard<T> {
 /// the deadlock it documents.
 fn dispatches_run_event<T: UserEvent>(message: &Message<T>) -> bool {
   match message {
-    Message::UserEvent(_) | Message::Opened(_) => true,
+    Message::UserEvent(_) | Message::Opened(_) | Message::Relaunch { .. } => true,
     #[cfg(target_os = "macos")]
     Message::Reopen { .. } => true,
     _ => false,
@@ -1520,6 +1520,10 @@ pub(crate) enum Message<T: UserEvent> {
   #[cfg(any(target_os = "macos", windows))]
   DestroyWebviewHostWindow(u32),
   Opened(Vec<url::Url>),
+  Relaunch {
+    args: Vec<String>,
+    cwd: String,
+  },
   #[cfg(target_os = "macos")]
   Reopen {
     has_visible_windows: bool,
@@ -1994,6 +1998,7 @@ impl<T: UserEvent> WinitCefApp<T> {
         }
       }
       Message::Opened(urls) => self.run_callback(RunEvent::Opened { urls }),
+      Message::Relaunch { args, cwd } => self.run_callback(RunEvent::Relaunch { args, cwd }),
       #[cfg(target_os = "macos")]
       Message::Reopen {
         has_visible_windows,
@@ -2014,6 +2019,8 @@ impl<T: UserEvent> WinitCefApp<T> {
     match message {
       EventLoopMessage::SetTheme(theme) => {
         *self.context.app_wide_theme.lock().unwrap() = theme;
+        #[cfg(target_os = "macos")]
+        crate::platform::macos::application::set_application_theme(theme);
         for appwindow in self.state.windows.values_mut() {
           appwindow.set_theme(theme);
         }

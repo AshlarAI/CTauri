@@ -73,6 +73,7 @@ objc2-application-services = { version = "0.3", default-features = false, featur
   "Processes",
 ] }
 objc2-app-kit = { version = "0.3", default-features = false, features = [
+  "NSAppearance",
   "NSApplication",
   "NSBezierPath",
   "NSColor",

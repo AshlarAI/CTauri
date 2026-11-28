@@ -106,6 +106,28 @@ fn install_ipc_post_message(context: Option<&mut V8Context>) {
   window.set_value_bykey(Some(&CefString::from("ipc")), Some(&mut ipc), attributes);
 }
 
+/// Returns `true` if `url_str` is an origin allowed to access Tauri's IPC bridge.
+///
+/// Blocks sandboxed documents (`about:srcdoc`, `about:blank`, `data:`, `blob:`, `javascript:`,
+/// `file:`) and external web origins so untrusted iframes or third-party pages cannot invoke
+/// Tauri commands.
+pub(crate) fn is_ipc_origin_allowed(url_str: &str) -> bool {
+  let Ok(url) = url::Url::parse(url_str) else {
+    return false;
+  };
+  match url.scheme() {
+    "about" | "data" | "blob" | "javascript" | "file" | "ftp" | "ws" | "wss" => false,
+    "http" | "https" => matches!(
+      url.host_str(),
+      Some("localhost" | "127.0.0.1" | "[::1]" | "tauri.localhost")
+    ) || url
+      .host_str()
+      .is_some_and(|h| h.ends_with(".localhost")),
+    // Custom app protocols (e.g. `tauri://localhost/...`)
+    _ => true,
+  }
+}
+
 wrap_render_process_handler! {
   pub struct TauriRenderProcessHandler;
 
@@ -113,9 +135,19 @@ wrap_render_process_handler! {
     fn on_context_created(
       &self,
       _browser: Option<&mut Browser>,
-      _frame: Option<&mut Frame>,
+      frame: Option<&mut Frame>,
       context: Option<&mut V8Context>,
     ) {
+      let Some(frame) = frame else {
+        return;
+      };
+      if frame.is_main() == 0 {
+        return;
+      }
+      let url = CefString::from(&frame.url()).to_string();
+      if !is_ipc_origin_allowed(&url) {
+        return;
+      }
       install_ipc_post_message(context);
     }
   }
@@ -139,16 +171,26 @@ pub(crate) fn on_process_message_received<T: UserEvent>(
   let Some(handler) = client.handlers.ipc_handler.as_ref() else {
     return 1;
   };
+  let Some(frame) = frame else {
+    log::warn!("rejected IPC message with no associated frame");
+    return 1;
+  };
+  if frame.is_main() == 0 {
+    log::warn!("rejected IPC message from non-main frame");
+    return 1;
+  }
+
+  // Always use the browser-side frame URL as the authoritative origin rather than
+  // trusting the renderer-supplied argument.
+  let url = CefString::from(&frame.url()).to_string();
+  if !is_ipc_origin_allowed(&url) {
+    log::warn!("rejected IPC message from untrusted origin: {url}");
+    return 1;
+  }
+
   let Some(args) = message.argument_list() else {
     return 1;
   };
-
-  let mut url = CefString::from(&args.string(0)).to_string();
-  if url.is_empty()
-    && let Some(frame) = frame
-  {
-    url = CefString::from(&frame.url()).to_string();
-  }
   let body = CefString::from(&args.string(1)).to_string();
 
   if let Ok(request) = http::Request::builder().uri(url).body(body) {
@@ -165,4 +207,31 @@ pub(crate) fn on_process_message_received<T: UserEvent>(
     );
   }
   1
+}
+
+#[cfg(test)]
+mod tests {
+  use super::is_ipc_origin_allowed;
+
+  #[test]
+  fn ipc_origin_policy_allows_app_and_dev_origins() {
+    assert!(is_ipc_origin_allowed("tauri://localhost/index.html"));
+    assert!(is_ipc_origin_allowed("http://tauri.localhost/"));
+    assert!(is_ipc_origin_allowed("https://tauri.localhost/app"));
+    assert!(is_ipc_origin_allowed("http://localhost:1420/"));
+    assert!(is_ipc_origin_allowed("http://127.0.0.1:1420/"));
+    assert!(is_ipc_origin_allowed("http://[::1]:1420/"));
+  }
+
+  #[test]
+  fn ipc_origin_policy_blocks_sandboxed_and_external_origins() {
+    assert!(!is_ipc_origin_allowed(""));
+    assert!(!is_ipc_origin_allowed("about:srcdoc"));
+    assert!(!is_ipc_origin_allowed("about:blank"));
+    assert!(!is_ipc_origin_allowed("data:text/html,<h1>x</h1>"));
+    assert!(!is_ipc_origin_allowed("blob:https://example.com/123"));
+    assert!(!is_ipc_origin_allowed("file:///etc/passwd"));
+    assert!(!is_ipc_origin_allowed("https://example.com/"));
+    assert!(!is_ipc_origin_allowed("http://evil.example/"));
+  }
 }
