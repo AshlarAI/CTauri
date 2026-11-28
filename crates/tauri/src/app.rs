@@ -258,6 +258,14 @@ pub enum RunEvent {
     /// The URL of the resources that is being open.
     urls: Vec<url::Url>,
   },
+  /// Emitted when a second instance of the application is launched and relays its arguments and
+  /// working directory to the primary instance.
+  Relaunch {
+    /// Command-line arguments passed to the secondary instance.
+    args: Vec<String>,
+    /// Working directory of the secondary instance.
+    cwd: String,
+  },
   /// An event from a menu item, could be on the window menu bar, application menu bar (on macOS) or tray icon menu.
   #[cfg(desktop)]
   #[cfg_attr(docsrs, doc(cfg(desktop)))]
@@ -1226,6 +1234,26 @@ impl<R: Runtime> App<R> {
     self.handle.plugin(crate::menu::plugin::init())?;
     #[cfg(all(desktop, feature = "tray-icon"))]
     self.handle.plugin(crate::tray::plugin::init())?;
+    #[cfg(all(desktop, feature = "dialog"))]
+    self.handle.plugin(crate::dialog::plugin::init())?;
+    #[cfg(all(desktop, feature = "opener"))]
+    self.handle.plugin(crate::opener::plugin::init())?;
+    #[cfg(all(desktop, feature = "single-instance"))]
+    self.handle.plugin(crate::single_instance::plugin::init())?;
+    #[cfg(all(desktop, feature = "window-state"))]
+    self.handle.plugin(crate::window_state::plugin::init())?;
+    #[cfg(all(desktop, feature = "notification"))]
+    self.handle.plugin(crate::notification::plugin::init())?;
+    #[cfg(all(desktop, feature = "clipboard-manager"))]
+    self.handle.plugin(crate::clipboard_manager::plugin::init())?;
+    #[cfg(all(desktop, feature = "global-shortcut"))]
+    self.handle.plugin(crate::global_shortcut::plugin::init())?;
+    #[cfg(all(desktop, feature = "deep-link"))]
+    self.handle.plugin(crate::deep_link::plugin::init())?;
+    #[cfg(all(desktop, feature = "autostart"))]
+    self.handle.plugin(crate::autostart::plugin::init())?;
+    #[cfg(all(desktop, feature = "updater"))]
+    self.handle.plugin(crate::updater::plugin::init())?;
     Ok(())
   }
 
@@ -2840,6 +2868,7 @@ fn on_event_loop_event<R: Runtime>(
       t.into()
     }
     RuntimeRunEvent::Opened { urls } => RunEvent::Opened { urls },
+    RuntimeRunEvent::Relaunch { args, cwd } => RunEvent::Relaunch { args, cwd },
     #[cfg(target_os = "macos")]
     RuntimeRunEvent::Reopen {
       has_visible_windows,

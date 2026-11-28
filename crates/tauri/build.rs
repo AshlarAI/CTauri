@@ -226,6 +226,84 @@ const PLUGINS: &[(&str, &[(&str, bool)])] = &[
       ("set_show_menu_on_left_click", true),
     ],
   ),
+  (
+    "core:dialog",
+    &[
+      ("open", true),
+      ("save", true),
+      ("message", true),
+      ("ask", true),
+      ("confirm", true),
+    ],
+  ),
+  (
+    "core:opener",
+    &[
+      ("open_url", true),
+      ("open_path", true),
+      ("reveal_item_in_dir", true),
+    ],
+  ),
+  (
+    "core:window-state",
+    &[
+      ("save_window_state", true),
+      ("restore_state", true),
+      ("restore_state_current", true),
+    ],
+  ),
+  (
+    "core:notification",
+    &[
+      ("notify", true),
+      ("is_permission_granted", true),
+      ("request_permission", true),
+    ],
+  ),
+  (
+    "core:clipboard-manager",
+    &[
+      ("read_text", false),
+      ("write_text", false),
+      ("read_image", false),
+      ("write_image", false),
+      ("clear", false),
+    ],
+  ),
+  (
+    "core:global-shortcut",
+    &[
+      ("register", true),
+      ("unregister", true),
+      ("unregister_all", true),
+      ("is_registered", true),
+    ],
+  ),
+  (
+    "core:deep-link",
+    &[
+      ("get_current", true),
+      ("register", true),
+      ("is_registered", true),
+    ],
+  ),
+  (
+    "core:autostart",
+    &[
+      ("enable", false),
+      ("disable", false),
+      ("is_enabled", true),
+    ],
+  ),
+  (
+    "core:updater",
+    &[
+      ("check", true),
+      ("download", true),
+      ("install", true),
+      ("download_and_install", true),
+    ],
+  ),
 ];
 
 // checks if the given Cargo feature is enabled.

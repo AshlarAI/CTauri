@@ -161,6 +161,37 @@ mod state;
 #[cfg(all(desktop, feature = "tray-icon"))]
 #[cfg_attr(docsrs, doc(cfg(all(desktop, feature = "tray-icon"))))]
 pub mod tray;
+
+#[cfg(all(desktop, feature = "dialog"))]
+#[cfg_attr(docsrs, doc(cfg(all(desktop, feature = "dialog"))))]
+pub mod dialog;
+#[cfg(all(desktop, feature = "opener"))]
+#[cfg_attr(docsrs, doc(cfg(all(desktop, feature = "opener"))))]
+pub mod opener;
+#[cfg(all(desktop, feature = "single-instance"))]
+#[cfg_attr(docsrs, doc(cfg(all(desktop, feature = "single-instance"))))]
+pub mod single_instance;
+#[cfg(all(desktop, feature = "window-state"))]
+#[cfg_attr(docsrs, doc(cfg(all(desktop, feature = "window-state"))))]
+pub mod window_state;
+#[cfg(all(desktop, feature = "notification"))]
+#[cfg_attr(docsrs, doc(cfg(all(desktop, feature = "notification"))))]
+pub mod notification;
+#[cfg(all(desktop, feature = "clipboard-manager"))]
+#[cfg_attr(docsrs, doc(cfg(all(desktop, feature = "clipboard-manager"))))]
+pub mod clipboard_manager;
+#[cfg(all(desktop, feature = "global-shortcut"))]
+#[cfg_attr(docsrs, doc(cfg(all(desktop, feature = "global-shortcut"))))]
+pub mod global_shortcut;
+#[cfg(all(desktop, feature = "deep-link"))]
+#[cfg_attr(docsrs, doc(cfg(all(desktop, feature = "deep-link"))))]
+pub mod deep_link;
+#[cfg(all(desktop, feature = "autostart"))]
+#[cfg_attr(docsrs, doc(cfg(all(desktop, feature = "autostart"))))]
+pub mod autostart;
+#[cfg(all(desktop, feature = "updater"))]
+#[cfg_attr(docsrs, doc(cfg(all(desktop, feature = "updater"))))]
+pub mod updater;
 pub use tauri_utils as utils;
 
 pub use http;

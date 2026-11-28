@@ -99,6 +99,22 @@ muda = { version = "0.20", default-features = false, features = ["serde"] }
 tray-icon = { version = "0.25", default-features = false, features = [
   "serde",
 ], optional = true }
+rfd = { version = "0.15", default-features = false, features = ["xdg-portal"], optional = true }
+open = { version = "5", optional = true }
+bitflags = { version = "2", optional = true }
+arboard = { version = "3", optional = true }
+global-hotkey = { version = "0.7", optional = true }
+auto-launch = { version = "0.5", optional = true }
+minisign-verify = { version = "0.2", optional = true }
+base64 = { version = "0.22", optional = true }
+semver = { version = "1", optional = true }
+time = { version = "0.3", default-features = false, features = ["parsing", "formatting"], optional = true }
+flate2 = { version = "1", optional = true }
+tar = { version = "0.4", optional = true }
+
+# macOS and Windows native notifications (no Linux zbus dependency)
+[target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
+notify-rust = { version = "4", default-features = false, optional = true }
 
 # linux
 [target.'cfg(any(target_os = "linux", target_os = "dragonfly", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))'.dependencies]
@@ -140,6 +156,7 @@ window-vibrancy = "0.8.1"
 [target."cfg(windows)".dependencies]
 webview2-com = { version = "0.39", optional = true }
 window-vibrancy = "0.8.1"
+winreg = { version = "0.55", optional = true }
 windows = { version = "0.62", features = [
   "Win32_Foundation",
   "Win32_UI",
@@ -215,6 +232,25 @@ image-ico = ["image/ico"]
 image-png = ["image/png"]
 dynamic-acl = []
 specta = ["dep:specta"]
+# Built-in CTauri native plugins
+dialog = ["dep:rfd"]
+opener = ["dep:open"]
+single-instance = []
+window-state = ["dep:bitflags"]
+notification = ["dep:notify-rust"]
+clipboard-manager = ["dep:arboard"]
+global-shortcut = ["dep:global-hotkey"]
+deep-link = ["dep:winreg"]
+autostart = ["dep:auto-launch"]
+updater = [
+  "rustls-tls",
+  "dep:minisign-verify",
+  "dep:base64",
+  "dep:semver",
+  "dep:time",
+  "dep:flate2",
+  "dep:tar",
+]
 
 [lints]
 workspace = true

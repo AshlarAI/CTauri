@@ -266,6 +266,15 @@ pub enum RunEvent<T: UserEvent> {
   MainEventsCleared,
   /// Emitted when the user wants to open the specified resource with the app.
   Opened { urls: Vec<url::Url> },
+  /// Emitted when a second instance of the application is launched and hands off its arguments
+  /// and working directory to the running primary instance (for example via Chromium's
+  /// `ProcessSingleton`).
+  Relaunch {
+    /// Command-line arguments passed to the secondary instance.
+    args: Vec<String>,
+    /// Working directory of the secondary instance.
+    cwd: String,
+  },
   /// Emitted when the NSApplicationDelegate's applicationShouldHandleReopen gets called
   #[cfg(target_os = "macos")]
   Reopen {

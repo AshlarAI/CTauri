@@ -48,7 +48,7 @@ wrap_browser_process_handler! {
     fn on_already_running_app_relaunch(
       &self,
       command_line: Option<&mut CommandLine>,
-      _current_directory: Option<&CefString>,
+      current_directory: Option<&CefString>,
     ) -> std::os::raw::c_int {
       let Some(command_line) = command_line else {
         return 0;
@@ -56,16 +56,22 @@ wrap_browser_process_handler! {
       let mut list = CefStringList::new();
       command_line.arguments(Some(&mut list));
       let args: Vec<String> = list.into_iter().collect();
-      if let Some(first_arg) = args.first()
-        && let Ok(url) = url::Url::parse(first_arg)
-      {
-        let scheme = url.scheme().to_string();
-        if self.deep_link_schemes.iter().any(|s| s == &scheme) {
-          let _ = self.context.send_message(Message::Opened(vec![url]));
-          return 1;
-        }
+      let cwd = current_directory
+        .map(ToString::to_string)
+        .unwrap_or_default();
+
+      let opened_urls: Vec<url::Url> = args
+        .iter()
+        .filter_map(|arg| url::Url::parse(arg).ok())
+        .filter(|url| self.deep_link_schemes.iter().any(|s| s == url.scheme()))
+        .collect();
+      if !opened_urls.is_empty() {
+        let _ = self.context.send_message(Message::Opened(opened_urls));
       }
-      // TODO: add event
+
+      let _ = self
+        .context
+        .send_message(Message::Relaunch { args, cwd });
       1
     }
   }

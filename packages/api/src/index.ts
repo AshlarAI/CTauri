@@ -24,29 +24,47 @@
  */
 
 import * as app from './app'
+import * as autostart from './autostart'
+import * as clipboard from './clipboard'
 import * as core from './core'
+import * as deepLink from './deepLink'
+import * as dialog from './dialog'
 import * as dpi from './dpi'
 import * as event from './event'
+import * as globalShortcut from './globalShortcut'
 import * as image from './image'
 import * as menu from './menu'
 import * as mocks from './mocks'
+import * as notification from './notification'
+import * as opener from './opener'
 import * as path from './path'
 import * as tray from './tray'
+import * as updater from './updater'
 import * as webview from './webview'
 import * as webviewWindow from './webviewWindow'
 import * as window from './window'
+import * as windowState from './windowState'
 
 export {
   app,
+  autostart,
+  clipboard,
   core,
+  deepLink,
+  dialog,
   dpi,
   event,
+  globalShortcut,
   image,
   menu,
   mocks,
+  notification,
+  opener,
   path,
   tray,
+  updater,
   webview,
   webviewWindow,
-  window
+  window,
+  windowState
 }
