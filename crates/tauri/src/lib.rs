@@ -68,6 +68,16 @@
 //! - **image-png**: Adds support to parse `.png` image, see [`image::Image`].
 //! - **specta**: Add support for [`specta::specta`](https://docs.rs/specta/%5E2.0.0-rc.9/specta/attr.specta.html) with Tauri arguments such as [`State`], [`Window`] and [`AppHandle`]
 //! - **dynamic-acl** *(enabled by default)*: Enables you to add ACLs at runtime, notably it enables the [`Manager::add_capability`] function.
+//! - **dialog**: Enables built-in native file and message dialog APIs (`tauri::dialog`).
+//! - **opener**: Enables built-in URL/path opening and Reveal-in-Finder/Explorer APIs (`tauri::opener`).
+//! - **single-instance**: Enables built-in single-instance relaunch handling unified with CEF's `ProcessSingleton` (`tauri::single_instance`).
+//! - **window-state**: Enables built-in DPI-aware window geometry persistence (`tauri::window_state`).
+//! - **notification**: Enables built-in native macOS and Windows notifications (`tauri::notification`).
+//! - **clipboard-manager**: Enables built-in text and RGBA image clipboard APIs (`tauri::clipboard_manager`).
+//! - **global-shortcut**: Enables built-in global OS keyboard shortcut APIs (`tauri::global_shortcut`).
+//! - **deep-link**: Enables built-in custom URL scheme handling (`tauri::deep_link`).
+//! - **autostart**: Enables built-in OS login launch management (`tauri::autostart`).
+//! - **updater**: Enables built-in Minisign-verified auto-updater with CEF-safe macOS bundle replacement (`tauri::updater`).
 //!
 //! ## Cargo allowlist features
 //!

@@ -2620,6 +2620,9 @@ tauri::Builder::default()
       ran_setup: false,
     };
 
+    let env = Env::default();
+    app.manage(env);
+
     app.register_core_plugins()?;
 
     #[cfg(desktop)]
@@ -2636,9 +2639,6 @@ tauri::Builder::default()
 
       app.manager.menu.menu_lock().replace(menu);
     }
-
-    let env = Env::default();
-    app.manage(env);
 
     app.manage(Scopes {
       #[cfg(feature = "protocol-asset")]
