@@ -99,7 +99,7 @@ muda = { version = "0.20", default-features = false, features = ["serde"] }
 tray-icon = { version = "0.25", default-features = false, features = [
   "serde",
 ], optional = true }
-rfd = { version = "0.15", default-features = false, features = ["xdg-portal"], optional = true }
+rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "tokio"], optional = true }
 open = { version = "5", optional = true }
 bitflags = { version = "2", optional = true }
 arboard = { version = "3", optional = true }
