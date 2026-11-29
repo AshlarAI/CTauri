@@ -39,7 +39,9 @@ impl AppWebview {
     if self.offscreen.is_some() {
       return;
     }
-    let nsview = self.nsview();
+    let Some(nsview) = self.try_nsview() else {
+      return;
+    };
 
     nsview.setWantsLayer(true);
 
@@ -88,7 +90,9 @@ impl AppWebview {
   }
 
   pub(crate) fn apply_visible(&self, visible: bool) {
-    let nsview = self.nsview();
+    let Some(nsview) = self.try_nsview() else {
+      return;
+    };
 
     nsview.setHidden(!visible);
   }
@@ -100,11 +104,15 @@ impl AppWebview {
   /// deallocates the view — and its `dealloc` is what reports `WindowDestroyed`
   /// back to CEF.
   pub(crate) fn destroy_host_window(&self) {
-    self.nsview().removeFromSuperview();
+    if let Some(nsview) = self.try_nsview() {
+      nsview.removeFromSuperview();
+    }
   }
 
   pub(crate) fn apply_physical_bounds(&self, scale: f64, x: i32, y: i32, width: i32, height: i32) {
-    let nsview = self.nsview();
+    let Some(nsview) = self.try_nsview() else {
+      return;
+    };
     let Some(parent) = (unsafe { nsview.superview() }) else {
       return;
     };

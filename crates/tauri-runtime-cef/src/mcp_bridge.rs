@@ -806,6 +806,35 @@ where
   Some(start_mcp_bridge(webview, config))
 }
 
+fn resolve_session_discovery_path(
+  dir: &std::path::Path,
+  pid: u32,
+  window_label: &str,
+  port: u16,
+) -> std::path::PathBuf {
+  let safe_label: String = window_label
+    .chars()
+    .map(|c| {
+      if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+        c
+      } else {
+        '_'
+      }
+    })
+    .collect();
+  let safe_label = if safe_label.is_empty() {
+    "webview".to_string()
+  } else {
+    safe_label
+  };
+  let primary_path = dir.join(format!("{pid}-{safe_label}.json"));
+  if primary_path.exists() {
+    dir.join(format!("{pid}-{safe_label}-{port}.json"))
+  } else {
+    primary_path
+  }
+}
+
 fn write_session_discovery_file(
   app_name: &str,
   window_label: &str,
@@ -823,11 +852,7 @@ fn write_session_discovery_file(
   }
 
   let pid = std::process::id();
-  let safe_label: String = window_label
-    .chars()
-    .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
-    .collect();
-  let path = dir.join(format!("{pid}-{safe_label}.json"));
+  let path = resolve_session_discovery_path(&dir, pid, window_label, addr.port());
   let started_at_epoch_secs = std::time::SystemTime::now()
     .duration_since(std::time::UNIX_EPOCH)
     .map(|d| d.as_secs())
@@ -2281,5 +2306,56 @@ mod tests {
     let parsed: Value = serde_json::from_str(json_body).unwrap();
     assert_eq!(parsed["id"], 1);
     assert_eq!(parsed["result"]["protocolVersion"], MCP_PROTOCOL_VERSION);
+  }
+
+  #[test]
+  fn session_discovery_path_sanitizes_and_falls_back_on_empty_label() {
+    let dir = std::env::temp_dir().join(format!(
+      "ctauri-mcp-session-label-test-{}",
+      std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    assert_eq!(
+      resolve_session_discovery_path(&dir, 1234, "main", 41000),
+      dir.join("1234-main.json")
+    );
+    assert_eq!(
+      resolve_session_discovery_path(&dir, 1234, "", 41001),
+      dir.join("1234-webview.json")
+    );
+    assert_eq!(
+      resolve_session_discovery_path(&dir, 1234, "tab/1:hello world", 41002),
+      dir.join("1234-tab_1_hello_world.json")
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+  }
+
+  #[test]
+  fn session_discovery_path_avoids_collision_with_port_suffix() {
+    let dir = std::env::temp_dir().join(format!(
+      "ctauri-mcp-session-collision-test-{}",
+      std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let first = resolve_session_discovery_path(&dir, 5678, "main", 42001);
+    assert_eq!(first, dir.join("5678-main.json"));
+    std::fs::write(&first, b"{}").unwrap();
+
+    let second = resolve_session_discovery_path(&dir, 5678, "main", 42002);
+    assert_eq!(second, dir.join("5678-main-42002.json"));
+
+    let empty_first = resolve_session_discovery_path(&dir, 5678, "", 42003);
+    assert_eq!(empty_first, dir.join("5678-webview.json"));
+    std::fs::write(&empty_first, b"{}").unwrap();
+
+    let empty_second = resolve_session_discovery_path(&dir, 5678, "", 42004);
+    assert_eq!(empty_second, dir.join("5678-webview-42004.json"));
+
+    let _ = std::fs::remove_dir_all(&dir);
   }
 }

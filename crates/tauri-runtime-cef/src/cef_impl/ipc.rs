@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-License-Identifier: MIT
 
-use std::sync::{Arc, Mutex};
+use std::collections::HashSet;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use cef::*;
 use tauri_runtime::{UserEvent, webview::DetachedWebview};
@@ -13,6 +14,27 @@ use crate::{
 
 const IPC_MESSAGE_NAME: &str = "tauri:ipc";
 const IPC_POST_MESSAGE_FUNCTION: &str = "postMessage";
+pub(crate) const EXTRA_INFO_IPC_ENABLED_KEY: &str = "tauri_ipc_enabled";
+
+fn ipc_disabled_browsers() -> &'static Mutex<HashSet<i32>> {
+  static DISABLED: OnceLock<Mutex<HashSet<i32>>> = OnceLock::new();
+  DISABLED.get_or_init(|| Mutex::new(HashSet::new()))
+}
+
+pub(crate) fn should_inject_ipc(browser_id: Option<i32>, is_main_frame: bool, url: &str) -> bool {
+  if !is_main_frame {
+    return false;
+  }
+  if let Some(id) = browser_id
+    && ipc_disabled_browsers()
+      .lock()
+      .unwrap_or_else(|e| e.into_inner())
+      .contains(&id)
+  {
+    return false;
+  }
+  is_ipc_origin_allowed(url)
+}
 
 pub(crate) type IpcHandler<T> =
   dyn Fn(DetachedWebview<T, CefRuntime<T>>, http::Request<String>) + Send;
@@ -132,20 +154,49 @@ wrap_render_process_handler! {
   pub struct TauriRenderProcessHandler;
 
   impl RenderProcessHandler {
+    fn on_browser_created(
+      &self,
+      browser: Option<&mut Browser>,
+      extra_info: Option<&mut DictionaryValue>,
+    ) {
+      let Some(browser) = browser else {
+        return;
+      };
+      let key = CefString::from(EXTRA_INFO_IPC_ENABLED_KEY);
+      let disabled = extra_info
+        .as_ref()
+        .is_some_and(|dict| dict.has_key(Some(&key)) != 0 && dict.bool(Some(&key)) == 0);
+      let mut set = ipc_disabled_browsers()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+      if disabled {
+        set.insert(browser.identifier());
+      } else {
+        set.remove(&browser.identifier());
+      }
+    }
+
+    fn on_browser_destroyed(&self, browser: Option<&mut Browser>) {
+      if let Some(browser) = browser {
+        ipc_disabled_browsers()
+          .lock()
+          .unwrap_or_else(|e| e.into_inner())
+          .remove(&browser.identifier());
+      }
+    }
+
     fn on_context_created(
       &self,
-      _browser: Option<&mut Browser>,
+      browser: Option<&mut Browser>,
       frame: Option<&mut Frame>,
       context: Option<&mut V8Context>,
     ) {
       let Some(frame) = frame else {
         return;
       };
-      if frame.is_main() == 0 {
-        return;
-      }
       let url = CefString::from(&frame.url()).to_string();
-      if !is_ipc_origin_allowed(&url) {
+      let browser_id = browser.map(|b| b.identifier());
+      if !should_inject_ipc(browser_id, frame.is_main() != 0, &url) {
         return;
       }
       install_ipc_post_message(context);
@@ -167,6 +218,13 @@ pub(crate) fn on_process_message_received<T: UserEvent>(
   };
   if CefString::from(&message.name()).to_string() != IPC_MESSAGE_NAME {
     return 0;
+  }
+  if !client.ipc_enabled {
+    log::warn!(
+      "rejected IPC message from webview {:?} with IPC disabled",
+      client.label
+    );
+    return 1;
   }
   let Some(handler) = client.handlers.ipc_handler.as_ref() else {
     return 1;
@@ -211,7 +269,7 @@ pub(crate) fn on_process_message_received<T: UserEvent>(
 
 #[cfg(test)]
 mod tests {
-  use super::is_ipc_origin_allowed;
+  use super::{ipc_disabled_browsers, is_ipc_origin_allowed, should_inject_ipc};
 
   #[test]
   fn ipc_origin_policy_allows_app_and_dev_origins() {
@@ -233,5 +291,59 @@ mod tests {
     assert!(!is_ipc_origin_allowed("file:///etc/passwd"));
     assert!(!is_ipc_origin_allowed("https://example.com/"));
     assert!(!is_ipc_origin_allowed("http://evil.example/"));
+  }
+
+  #[test]
+  fn ipc_disabled_browser_blocks_even_localhost_injection() {
+    let browser_id = 424242;
+    let other_browser_id = 424243;
+    ipc_disabled_browsers().lock().unwrap().insert(browser_id);
+    assert!(!should_inject_ipc(
+      Some(browser_id),
+      true,
+      "http://localhost:1420/"
+    ));
+    assert!(!should_inject_ipc(
+      Some(browser_id),
+      true,
+      "http://127.0.0.1:3000/"
+    ));
+    assert!(!should_inject_ipc(
+      Some(browser_id),
+      true,
+      "http://[::1]:1420/"
+    ));
+    assert!(!should_inject_ipc(
+      Some(browser_id),
+      true,
+      "http://app.localhost:8080/"
+    ));
+    assert!(!should_inject_ipc(
+      Some(browser_id),
+      true,
+      "tauri://localhost/index.html"
+    ));
+    // Other browsers are unaffected when one browser has IPC disabled.
+    assert!(should_inject_ipc(
+      Some(other_browser_id),
+      true,
+      "http://localhost:1420/"
+    ));
+    assert!(should_inject_ipc(
+      Some(other_browser_id),
+      true,
+      "http://127.0.0.1:3000/"
+    ));
+    ipc_disabled_browsers().lock().unwrap().remove(&browser_id);
+    assert!(should_inject_ipc(
+      Some(browser_id),
+      true,
+      "http://localhost:1420/"
+    ));
+    assert!(!should_inject_ipc(
+      Some(browser_id),
+      false,
+      "http://localhost:1420/"
+    ));
   }
 }

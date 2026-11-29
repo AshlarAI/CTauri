@@ -1123,6 +1123,15 @@ impl<R: Runtime, M: Manager<R>> WebviewWindowBuilder<'_, R, M> {
     self
   }
 
+  /// Enables or disables Tauri's IPC bridge (`window.ipc`, `window.__TAURI_INTERNALS__`,
+  /// `window.isTauri`, and backend IPC message handling) for this webview.
+  /// Defaults to `true`.
+  #[must_use]
+  pub fn ipc_enabled(mut self, enabled: bool) -> Self {
+    self.webview_builder = self.webview_builder.ipc_enabled(enabled);
+    self
+  }
+
   /// Enables clipboard access for the page rendered on **Linux** and **Windows**.
   ///
   /// **macOS** doesn't provide such method and is always enabled by default,

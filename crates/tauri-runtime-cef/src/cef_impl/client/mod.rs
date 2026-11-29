@@ -84,6 +84,8 @@ wrap_with_args! {
     pub(crate) label: String,
     initial_url: Option<String>,
     devtools_enabled: bool,
+    pub(crate) ipc_enabled: bool,
+    browser_context_menu: bool,
     zoom_hotkeys_enabled: bool,
     reload_hotkeys_enabled: bool,
     allowed_chrome_commands: Vec<crate::ChromeCommandGroup>,
@@ -140,6 +142,7 @@ wrap_with_args! {
       let webview_id = self.webview_id;
       let label = self.label.clone();
       let devtools_enabled = self.devtools_enabled;
+      let browser_context_menu = self.browser_context_menu;
       let zoom_hotkeys_enabled = self.zoom_hotkeys_enabled;
       let reload_hotkeys_enabled = self.reload_hotkeys_enabled;
       // A CEF-owned popup is a real Chrome window, not an app window, so it keeps the
@@ -160,6 +163,8 @@ wrap_with_args! {
           label: label.clone(),
           initial_url: None,
           devtools_enabled,
+          ipc_enabled: false,
+          browser_context_menu,
           zoom_hotkeys_enabled,
           reload_hotkeys_enabled,
           allowed_chrome_commands: allowed_chrome_commands.clone(),
@@ -254,7 +259,12 @@ wrap_with_args! {
     }
 
     fn context_menu_handler(&self) -> Option<ContextMenuHandler> {
-      Some(TauriCefContextMenuHandler::new(self.devtools_enabled))
+      let keep_browser_commands =
+        context_menu::should_keep_browser_commands(self.browser_context_menu, self.ipc_enabled);
+      Some(TauriCefContextMenuHandler::new(
+        self.devtools_enabled,
+        keep_browser_commands,
+      ))
     }
 
     fn keyboard_handler(&self) -> Option<KeyboardHandler> {

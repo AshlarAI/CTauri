@@ -1089,6 +1089,15 @@ fn main() {
     self
   }
 
+  /// Enables or disables Tauri's IPC bridge (`window.ipc`, `window.__TAURI_INTERNALS__`,
+  /// `window.isTauri`, and backend IPC message handling) for this webview.
+  /// Defaults to `true`. Set to `false` for untrusted/embedded browser webviews.
+  #[must_use]
+  pub fn ipc_enabled(mut self, enabled: bool) -> Self {
+    self.webview_attributes.ipc_enabled = enabled;
+    self
+  }
+
   /// Enables clipboard access for the page rendered on **Linux** and **Windows**.
   ///
   /// **macOS** doesn't provide such method and is always enabled by default,

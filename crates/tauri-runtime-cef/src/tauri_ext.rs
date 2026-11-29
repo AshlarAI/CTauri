@@ -339,6 +339,16 @@ pub trait WebviewWindowBuilderCefExt {
   #[must_use]
   fn reload_hotkeys(self, enabled: bool) -> Self;
 
+  /// Controls whether Tauri's IPC bridge (`window.ipc.postMessage` and `tauri:ipc`)
+  /// is enabled for this webview. Defaults to `true`.
+  #[must_use]
+  fn cef_ipc_enabled(self, enabled: bool) -> Self;
+
+  /// Controls whether Chromium's browser context menu entries (Back, Forward, Reload,
+  /// View Source, Open Link in New Tab, etc.) are kept on this webview. Defaults to `false`.
+  #[must_use]
+  fn browser_context_menu(self, enabled: bool) -> Self;
+
   /// Takes a last look at the CEF [`BrowserSettings`](cef::BrowserSettings) before the
   /// browser is created.
   ///
@@ -427,6 +437,20 @@ where
     self
   }
 
+  fn cef_ipc_enabled(mut self, enabled: bool) -> Self {
+    with_cef_webview_attributes(self.runtime_specific_attributes_mut(), |attributes| {
+      attributes.ipc_enabled = enabled;
+    });
+    self
+  }
+
+  fn browser_context_menu(mut self, enabled: bool) -> Self {
+    with_cef_webview_attributes(self.runtime_specific_attributes_mut(), |attributes| {
+      attributes.browser_context_menu = enabled;
+    });
+    self
+  }
+
   fn with_browser_settings<F: Fn(&mut cef::BrowserSettings) + Send + Sync + 'static>(
     mut self,
     callback: F,
@@ -501,6 +525,16 @@ pub trait WebviewBuilderCefExt {
   #[must_use]
   fn reload_hotkeys(self, enabled: bool) -> Self;
 
+  /// Controls whether Tauri's IPC bridge (`window.ipc.postMessage` and `tauri:ipc`)
+  /// is enabled for this webview. Defaults to `true`.
+  #[must_use]
+  fn cef_ipc_enabled(self, enabled: bool) -> Self;
+
+  /// Controls whether Chromium's browser context menu entries (Back, Forward, Reload,
+  /// View Source, Open Link in New Tab, etc.) are kept on this webview. Defaults to `false`.
+  #[must_use]
+  fn browser_context_menu(self, enabled: bool) -> Self;
+
   /// Takes a last look at the CEF [`BrowserSettings`](cef::BrowserSettings) before the
   /// browser is created.
   ///
@@ -567,6 +601,20 @@ where
   fn reload_hotkeys(mut self, enabled: bool) -> Self {
     with_cef_webview_attributes(self.runtime_specific_attributes_mut(), |attributes| {
       attributes.reload_hotkeys_enabled = enabled;
+    });
+    self
+  }
+
+  fn cef_ipc_enabled(mut self, enabled: bool) -> Self {
+    with_cef_webview_attributes(self.runtime_specific_attributes_mut(), |attributes| {
+      attributes.ipc_enabled = enabled;
+    });
+    self
+  }
+
+  fn browser_context_menu(mut self, enabled: bool) -> Self {
+    with_cef_webview_attributes(self.runtime_specific_attributes_mut(), |attributes| {
+      attributes.browser_context_menu = enabled;
     });
     self
   }

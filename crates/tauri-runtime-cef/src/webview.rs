@@ -746,6 +746,9 @@ impl<T: UserEvent> WinitCefApp<T> {
     let zoom_hotkeys_enabled = pending.webview_attributes.zoom_hotkeys_enabled;
     let reload_hotkeys_enabled = pending.runtime_specific_attributes.reload_hotkeys_enabled
       && !context.disable_reload_shortcuts;
+    let ipc_enabled =
+      pending.webview_attributes.ipc_enabled && pending.runtime_specific_attributes.ipc_enabled;
+    let browser_context_menu = pending.runtime_specific_attributes.browser_context_menu;
     let allowed_chrome_commands = pending
       .runtime_specific_attributes
       .allowed_chrome_commands
@@ -780,7 +783,9 @@ impl<T: UserEvent> WinitCefApp<T> {
           handler(event);
         }
       })),
-      ipc_handler: pending.ipc_handler.map(Arc::from),
+      ipc_handler: ipc_enabled
+        .then(|| pending.ipc_handler.map(Arc::from))
+        .flatten(),
       on_page_load_handler,
       document_title_changed_handler,
       navigation_handler: pending.navigation_handler.map(Arc::from),
@@ -802,6 +807,8 @@ impl<T: UserEvent> WinitCefApp<T> {
         label: pending.label.clone(),
         initial_url: Some(pending.url.as_str().to_string()),
         devtools_enabled,
+        ipc_enabled,
+        browser_context_menu,
         zoom_hotkeys_enabled,
         reload_hotkeys_enabled,
         allowed_chrome_commands,
@@ -897,12 +904,17 @@ impl<T: UserEvent> WinitCefApp<T> {
         // Create with an inert document so the BrowserHost exists before the real
         // navigation; the real URL is loaded once the document-start script is set.
         let initial_url = CefString::from(INITIAL_LOAD_URL);
+        let mut extra_info = cef::dictionary_value_create();
+        if let Some(dict) = extra_info.as_mut() {
+          let key = CefString::from(crate::cef_impl::ipc::EXTRA_INFO_IPC_ENABLED_KEY);
+          dict.set_bool(Some(&key), i32::from(ipc_enabled));
+        }
         let Some(browser) = cef::browser_host_create_browser_sync(
           Some(&window_info),
           Some(&mut client),
           Some(&initial_url),
           Some(&settings),
-          None,
+          extra_info.as_mut(),
           request_context.as_mut(),
         ) else {
           log::error!("failed to create CEF browser for webview {label:?}");
@@ -1533,6 +1545,13 @@ pub struct CefWebviewAttributes {
   /// Whether native reload hotkeys (`F5`, `Ctrl+R`, `Cmd+R`, etc.) and Chrome reload
   /// commands are enabled on this webview. Defaults to `true`.
   pub(crate) reload_hotkeys_enabled: bool,
+  /// Whether Tauri's IPC bridge (`window.ipc.postMessage` and `tauri:ipc` messages)
+  /// is enabled for this webview. Defaults to `true`.
+  pub(crate) ipc_enabled: bool,
+  /// Whether this webview keeps Chromium's browser context menu entries
+  /// (Back, Forward, Reload, View Source, Open Link in New Tab, etc.).
+  /// Defaults to `false` (app-style context menu).
+  pub(crate) browser_context_menu: bool,
 }
 
 impl Default for CefWebviewAttributes {
@@ -1545,6 +1564,8 @@ impl Default for CefWebviewAttributes {
       allowed_chrome_commands: Vec::new(),
       browser_settings_callback: None,
       reload_hotkeys_enabled: true,
+      ipc_enabled: true,
+      browser_context_menu: false,
     }
   }
 }
@@ -1566,6 +1587,8 @@ impl std::fmt::Debug for CefWebviewAttributes {
         &self.browser_settings_callback.is_some(),
       )
       .field("reload_hotkeys_enabled", &self.reload_hotkeys_enabled)
+      .field("ipc_enabled", &self.ipc_enabled)
+      .field("browser_context_menu", &self.browser_context_menu)
       .finish()
   }
 }

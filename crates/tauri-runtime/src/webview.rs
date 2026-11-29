@@ -395,6 +395,10 @@ pub struct WebviewAttributes {
   pub initialization_scripts: Vec<InitializationScript>,
   pub data_directory: Option<PathBuf>,
   pub drag_drop_handler_enabled: bool,
+  /// Controls whether Tauri's IPC bridge (`window.ipc`, `window.__TAURI_INTERNALS__`,
+  /// `window.isTauri`, and the backend IPC handler) is enabled for this webview.
+  /// Defaults to `true`. Set to `false` for untrusted/embedded browser tabs.
+  pub ipc_enabled: bool,
   pub clipboard: bool,
   pub accept_first_mouse: bool,
   pub additional_browser_args: Option<String>,
@@ -543,6 +547,7 @@ impl WebviewAttributes {
       initialization_scripts: Vec::new(),
       data_directory: None,
       drag_drop_handler_enabled: true,
+      ipc_enabled: true,
       clipboard: false,
       accept_first_mouse: false,
       additional_browser_args: None,
@@ -645,6 +650,15 @@ impl WebviewAttributes {
   #[must_use]
   pub fn disable_drag_drop_handler(mut self) -> Self {
     self.drag_drop_handler_enabled = false;
+    self
+  }
+
+  /// Enables or disables Tauri's IPC bridge (`window.ipc`, `window.__TAURI_INTERNALS__`,
+  /// `window.isTauri`, and backend IPC message handling) for this webview.
+  /// Defaults to `true`.
+  #[must_use]
+  pub fn ipc_enabled(mut self, enabled: bool) -> Self {
+    self.ipc_enabled = enabled;
     self
   }
 

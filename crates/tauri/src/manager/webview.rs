@@ -127,39 +127,40 @@ impl<R: Runtime> WebviewManager<R> {
   ) -> crate::Result<PendingWebview<EventLoopMessage, R>> {
     let app_manager = manager.manager();
 
-    let plugin_init_scripts = app_manager.plugins.initialization_script();
-
-    let pattern_init = PatternJavascript {
-      pattern: (&*app_manager.pattern).into(),
-    }
-    .render_default(&Default::default())?;
-
     let mut webview_attributes = pending.webview_attributes;
 
     let use_https_scheme = webview_attributes.use_https_scheme;
 
-    let ipc_init = IpcJavascript {
-      isolation_origin: &match &*app_manager.pattern {
-        #[cfg(feature = "isolation")]
-        crate::Pattern::Isolation { schema, .. } => {
-          app_manager.custom_scheme_url(schema, use_https_scheme)
-        }
-        _ => "".to_owned(),
-      },
-    }
-    .render_default(&Default::default())?;
+    if webview_attributes.ipc_enabled {
+      let plugin_init_scripts = app_manager.plugins.initialization_script();
 
-    let mut all_initialization_scripts: Vec<InitializationScript> = vec![];
-
-    fn main_frame_script(script: String) -> InitializationScript {
-      InitializationScript {
-        script,
-        for_main_frame_only: true,
+      let pattern_init = PatternJavascript {
+        pattern: (&*app_manager.pattern).into(),
       }
-    }
+      .render_default(&Default::default())?;
 
-    all_initialization_scripts.push(main_frame_script(
-      r"
+      let ipc_init = IpcJavascript {
+        isolation_origin: &match &*app_manager.pattern {
+          #[cfg(feature = "isolation")]
+          crate::Pattern::Isolation { schema, .. } => {
+            app_manager.custom_scheme_url(schema, use_https_scheme)
+          }
+          _ => "".to_owned(),
+        },
+      }
+      .render_default(&Default::default())?;
+
+      let mut all_initialization_scripts: Vec<InitializationScript> = vec![];
+
+      fn main_frame_script(script: String) -> InitializationScript {
+        InitializationScript {
+          script,
+          for_main_frame_only: true,
+        }
+      }
+
+      all_initialization_scripts.push(main_frame_script(
+        r"
         Object.defineProperty(window, 'isTauri', {
           value: true,
         });
@@ -172,11 +173,11 @@ impl<R: Runtime> WebviewManager<R> {
           })
         }
       "
-      .to_owned(),
-    ));
-    all_initialization_scripts.push(main_frame_script(self.invoke_initialization_script.clone()));
-    all_initialization_scripts.push(main_frame_script(format!(
-      r#"
+        .to_owned(),
+      ));
+      all_initialization_scripts.push(main_frame_script(self.invoke_initialization_script.clone()));
+      all_initialization_scripts.push(main_frame_script(format!(
+        r#"
           Object.defineProperty(window.__TAURI_INTERNALS__, 'metadata', {{
             value: {{
               currentWindow: {{ label: {current_window_label} }},
@@ -184,41 +185,42 @@ impl<R: Runtime> WebviewManager<R> {
             }}
           }})
         "#,
-      current_window_label = serde_json::to_string(window_label)?,
-      current_webview_label = serde_json::to_string(&label)?,
-    )));
-    all_initialization_scripts.push(main_frame_script(self.initialization_script(
-      app_manager,
-      &ipc_init.into_string(),
-      &pattern_init.into_string(),
-      use_https_scheme,
-    )?));
+        current_window_label = serde_json::to_string(window_label)?,
+        current_webview_label = serde_json::to_string(&label)?,
+      )));
+      all_initialization_scripts.push(main_frame_script(self.initialization_script(
+        app_manager,
+        &ipc_init.into_string(),
+        &pattern_init.into_string(),
+        use_https_scheme,
+      )?));
 
-    all_initialization_scripts.extend(plugin_init_scripts);
+      all_initialization_scripts.extend(plugin_init_scripts);
 
-    #[cfg(feature = "isolation")]
-    if let crate::Pattern::Isolation { schema, .. } = &*app_manager.pattern {
-      all_initialization_scripts.push(main_frame_script(
-        IsolationJavascript {
-          isolation_src: app_manager
-            .custom_scheme_url(schema, use_https_scheme)
-            .as_str(),
-          style: tauri_utils::pattern::isolation::IFRAME_STYLE,
-        }
-        .render_default(&Default::default())?
-        .into_string(),
-      ));
-    }
-
-    if let Some(plugin_global_api_scripts) = &*app_manager.plugin_global_api_scripts {
-      for &script in plugin_global_api_scripts.iter() {
-        all_initialization_scripts.push(main_frame_script(script.to_owned()));
+      #[cfg(feature = "isolation")]
+      if let crate::Pattern::Isolation { schema, .. } = &*app_manager.pattern {
+        all_initialization_scripts.push(main_frame_script(
+          IsolationJavascript {
+            isolation_src: app_manager
+              .custom_scheme_url(schema, use_https_scheme)
+              .as_str(),
+            style: tauri_utils::pattern::isolation::IFRAME_STYLE,
+          }
+          .render_default(&Default::default())?
+          .into_string(),
+        ));
       }
-    }
 
-    // Prepend `all_initialization_scripts` to `webview_attributes.initialization_scripts`
-    all_initialization_scripts.extend(webview_attributes.initialization_scripts);
-    webview_attributes.initialization_scripts = all_initialization_scripts;
+      if let Some(plugin_global_api_scripts) = &*app_manager.plugin_global_api_scripts {
+        for &script in plugin_global_api_scripts.iter() {
+          all_initialization_scripts.push(main_frame_script(script.to_owned()));
+        }
+      }
+
+      // Prepend `all_initialization_scripts` to `webview_attributes.initialization_scripts`
+      all_initialization_scripts.extend(webview_attributes.initialization_scripts);
+      webview_attributes.initialization_scripts = all_initialization_scripts;
+    }
 
     pending.webview_attributes = webview_attributes;
 
@@ -569,9 +571,13 @@ impl<R: Runtime> WebviewManager<R> {
     let label = pending.label.clone();
     pending = self.prepare_pending_webview(pending, &label, window_label, manager)?;
 
-    pending.ipc_handler = Some(crate::ipc::protocol::message_handler(
-      manager.manager_owned(),
-    ));
+    if pending.webview_attributes.ipc_enabled {
+      pending.ipc_handler = Some(crate::ipc::protocol::message_handler(
+        manager.manager_owned(),
+      ));
+    } else {
+      pending.ipc_handler = None;
+    }
 
     // in `windows`, we need to force a data_directory
     // but we do respect user-specification

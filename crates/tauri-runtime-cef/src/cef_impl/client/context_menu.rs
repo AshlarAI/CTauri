@@ -170,9 +170,27 @@ fn remove_redundant_separators(model: &MenuModel) {
   {}
 }
 
+pub(crate) fn should_keep_browser_commands(browser_context_menu: bool, ipc_enabled: bool) -> bool {
+  browser_context_menu || !ipc_enabled
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ContextMenuFilterDecision {
+  remove_browser_commands: bool,
+  remove_devtools_commands: bool,
+}
+
+fn filter_decision(keep_browser_commands: bool, devtools_enabled: bool) -> ContextMenuFilterDecision {
+  ContextMenuFilterDecision {
+    remove_browser_commands: !keep_browser_commands,
+    remove_devtools_commands: !devtools_enabled,
+  }
+}
+
 wrap_context_menu_handler! {
   pub struct TauriCefContextMenuHandler {
     devtools_enabled: bool,
+    keep_browser_commands: bool,
   }
 
   impl ContextMenuHandler {
@@ -191,10 +209,13 @@ wrap_context_menu_handler! {
       // policy can be applied to every menu without first asking `params` which
       // kind of menu it is.
       let command_ids = command_ids();
-      for id in &command_ids.browser_only {
-        model.remove(*id);
+      let decision = filter_decision(self.keep_browser_commands, self.devtools_enabled);
+      if decision.remove_browser_commands {
+        for id in &command_ids.browser_only {
+          model.remove(*id);
+        }
       }
-      if !self.devtools_enabled {
+      if decision.remove_devtools_commands {
         for id in &command_ids.devtools {
           model.remove(*id);
         }
@@ -205,5 +226,53 @@ wrap_context_menu_handler! {
       // An empty model is left empty on purpose: CEF then shows no menu at all,
       // which is the right outcome for a menu with nothing in it.
     }
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::{ContextMenuFilterDecision, filter_decision, should_keep_browser_commands};
+
+  #[test]
+  fn browser_commands_policy_respects_ipc_and_explicit_flag() {
+    // Default app webview strips browser-only menu commands.
+    assert!(!should_keep_browser_commands(false, true));
+    // Embedded browser webview (IPC disabled) keeps browser commands.
+    assert!(should_keep_browser_commands(false, false));
+    // Explicit browser_context_menu(true) keeps browser commands even with IPC enabled.
+    assert!(should_keep_browser_commands(true, true));
+    assert!(should_keep_browser_commands(true, false));
+  }
+
+  #[test]
+  fn filter_decision_matches_browser_and_devtools_flags() {
+    assert_eq!(
+      filter_decision(false, false),
+      ContextMenuFilterDecision {
+        remove_browser_commands: true,
+        remove_devtools_commands: true,
+      }
+    );
+    assert_eq!(
+      filter_decision(false, true),
+      ContextMenuFilterDecision {
+        remove_browser_commands: true,
+        remove_devtools_commands: false,
+      }
+    );
+    assert_eq!(
+      filter_decision(true, false),
+      ContextMenuFilterDecision {
+        remove_browser_commands: false,
+        remove_devtools_commands: true,
+      }
+    );
+    assert_eq!(
+      filter_decision(true, true),
+      ContextMenuFilterDecision {
+        remove_browser_commands: false,
+        remove_devtools_commands: false,
+      }
+    );
   }
 }

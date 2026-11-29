@@ -2,10 +2,77 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-License-Identifier: MIT
 
+use std::collections::HashSet;
+use std::sync::{Mutex, OnceLock};
+
 use cef::{args::Args, *};
 
 const IPC_MESSAGE_NAME: &str = "tauri:ipc";
 const IPC_POST_MESSAGE_FUNCTION: &str = "postMessage";
+const EXTRA_INFO_IPC_ENABLED_KEY: &str = "tauri_ipc_enabled";
+
+fn ipc_disabled_browsers() -> &'static Mutex<HashSet<i32>> {
+  static DISABLED: OnceLock<Mutex<HashSet<i32>>> = OnceLock::new();
+  DISABLED.get_or_init(|| Mutex::new(HashSet::new()))
+}
+
+fn is_ipc_origin_allowed(url_str: &str) -> bool {
+  let Some((scheme, rest)) = url_str.split_once(':') else {
+    return false;
+  };
+  let scheme = scheme.to_ascii_lowercase();
+  match scheme.as_str() {
+    "about" | "data" | "blob" | "javascript" | "file" | "ftp" | "ws" | "wss" => false,
+    "http" | "https" => {
+      let Some(after_slashes) = rest.strip_prefix("//") else {
+        return false;
+      };
+      let authority = after_slashes
+        .split(['/', '\\', '?', '#'])
+        .next()
+        .unwrap_or_default();
+      let host_port = authority.rsplit('@').next().unwrap_or(authority);
+      let host = if let Some(rest) = host_port.strip_prefix('[') {
+        rest
+          .split(']')
+          .next()
+          .map(|h| format!("[{}]", h.to_ascii_lowercase()))
+          .unwrap_or_default()
+      } else {
+        host_port
+          .split(':')
+          .next()
+          .unwrap_or_default()
+          .to_ascii_lowercase()
+      };
+      matches!(
+        host.as_str(),
+        "localhost" | "127.0.0.1" | "[::1]" | "tauri.localhost"
+      ) || host.ends_with(".localhost")
+    }
+    _ => {
+      scheme.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
+        && scheme
+          .bytes()
+          .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
+    }
+  }
+}
+
+fn should_inject_ipc(browser_id: Option<i32>, is_main_frame: bool, url: &str) -> bool {
+  if !is_main_frame {
+    return false;
+  }
+  if let Some(id) = browser_id
+    && ipc_disabled_browsers()
+      .lock()
+      .unwrap_or_else(|e| e.into_inner())
+      .contains(&id)
+  {
+    return false;
+  }
+  is_ipc_origin_allowed(url)
+}
 
 wrap_v8_handler! {
   struct IpcPostMessageV8Handler;
@@ -100,12 +167,51 @@ wrap_render_process_handler! {
   struct TauriRenderProcessHandler;
 
   impl RenderProcessHandler {
+    fn on_browser_created(
+      &self,
+      browser: Option<&mut Browser>,
+      extra_info: Option<&mut DictionaryValue>,
+    ) {
+      let Some(browser) = browser else {
+        return;
+      };
+      let key = CefString::from(EXTRA_INFO_IPC_ENABLED_KEY);
+      let disabled = extra_info
+        .as_ref()
+        .is_some_and(|dict| dict.has_key(Some(&key)) != 0 && dict.bool(Some(&key)) == 0);
+      let mut set = ipc_disabled_browsers()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+      if disabled {
+        set.insert(browser.identifier());
+      } else {
+        set.remove(&browser.identifier());
+      }
+    }
+
+    fn on_browser_destroyed(&self, browser: Option<&mut Browser>) {
+      if let Some(browser) = browser {
+        ipc_disabled_browsers()
+          .lock()
+          .unwrap_or_else(|e| e.into_inner())
+          .remove(&browser.identifier());
+      }
+    }
+
     fn on_context_created(
       &self,
-      _browser: Option<&mut Browser>,
-      _frame: Option<&mut Frame>,
+      browser: Option<&mut Browser>,
+      frame: Option<&mut Frame>,
       context: Option<&mut V8Context>,
     ) {
+      let Some(frame) = frame else {
+        return;
+      };
+      let url = CefString::from(&frame.url()).to_string();
+      let browser_id = browser.map(|b| b.identifier());
+      if !should_inject_ipc(browser_id, frame.is_main() != 0, &url) {
+        return;
+      }
       install_ipc_post_message(context);
     }
   }
@@ -227,7 +333,10 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-  use super::{API_VERSION_SWITCH, child_process_api_version};
+  use super::{
+    API_VERSION_SWITCH, child_process_api_version, ipc_disabled_browsers, is_ipc_origin_allowed,
+    should_inject_ipc,
+  };
 
   fn version(args: &[&str]) -> Option<i32> {
     child_process_api_version(args.iter().map(std::ffi::OsString::from))
@@ -252,5 +361,69 @@ mod tests {
   #[test]
   fn a_browser_process_ignores_the_switch() {
     assert_eq!(version(&["app", "--tauri-cef-api-version=15101"]), None);
+  }
+
+  #[test]
+  fn ipc_origin_policy_allows_app_and_dev_origins() {
+    assert!(is_ipc_origin_allowed("tauri://localhost/index.html"));
+    assert!(is_ipc_origin_allowed("http://tauri.localhost/"));
+    assert!(is_ipc_origin_allowed("https://tauri.localhost/app"));
+    assert!(is_ipc_origin_allowed("http://localhost:1420/"));
+    assert!(is_ipc_origin_allowed("http://127.0.0.1:1420/"));
+    assert!(is_ipc_origin_allowed("http://[::1]:1420/"));
+    assert!(is_ipc_origin_allowed("http://app.localhost:8080/"));
+  }
+
+  #[test]
+  fn ipc_origin_policy_blocks_sandboxed_external_and_malformed_origins() {
+    assert!(!is_ipc_origin_allowed(""));
+    assert!(!is_ipc_origin_allowed("about:srcdoc"));
+    assert!(!is_ipc_origin_allowed("about:blank"));
+    assert!(!is_ipc_origin_allowed("data:text/html,<h1>x</h1>"));
+    assert!(!is_ipc_origin_allowed("blob:https://example.com/123"));
+    assert!(!is_ipc_origin_allowed("javascript:alert(1)"));
+    assert!(!is_ipc_origin_allowed("file:///etc/passwd"));
+    assert!(!is_ipc_origin_allowed("https://example.com/"));
+    assert!(!is_ipc_origin_allowed("http://evil.example/"));
+    assert!(!is_ipc_origin_allowed("http://evil.example\\@localhost/"));
+    assert!(!is_ipc_origin_allowed("not a scheme:foo"));
+  }
+
+  #[test]
+  fn ipc_disabled_browser_blocks_localhost_and_custom_scheme_injection() {
+    let browser_id = 919191;
+    let other_browser_id = 919192;
+    ipc_disabled_browsers().lock().unwrap().insert(browser_id);
+    assert!(!should_inject_ipc(
+      Some(browser_id),
+      true,
+      "http://localhost:1420/"
+    ));
+    assert!(!should_inject_ipc(
+      Some(browser_id),
+      true,
+      "http://127.0.0.1:3000/"
+    ));
+    assert!(!should_inject_ipc(
+      Some(browser_id),
+      true,
+      "tauri://localhost/index.html"
+    ));
+    assert!(should_inject_ipc(
+      Some(other_browser_id),
+      true,
+      "http://localhost:1420/"
+    ));
+    ipc_disabled_browsers().lock().unwrap().remove(&browser_id);
+    assert!(should_inject_ipc(
+      Some(browser_id),
+      true,
+      "http://localhost:1420/"
+    ));
+    assert!(!should_inject_ipc(
+      Some(browser_id),
+      false,
+      "http://localhost:1420/"
+    ));
   }
 }
