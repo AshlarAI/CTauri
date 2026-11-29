@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: MIT
 
 #[cfg(windows)]
-mod windows;
+pub(crate) mod windows;
 
 #[cfg(target_os = "macos")]
 pub mod macos;
