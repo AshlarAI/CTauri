@@ -4033,6 +4033,11 @@
           "description": "Whether the CEF binary distribution is embedded in the bundle.\nDefaults to `true`.\n\nSet it to `false` for an app that loads CEF at run time from outside\nits own bundle — a shared, machine-wide runtime, through the\n`TAURI_CEF_LIBRARY_PATH` environment variable. The framework,\n`libcef` and their resources are then left out of every bundle, and\nthe app must find a runtime at launch or it will not start. On macOS\nthe helper apps are still produced: they belong to the app, not to\nthe distribution.",
           "type": "boolean",
           "default": true
+        },
+        "windowsSandbox": {
+          "description": "Whether Windows bundles package CEF's `bootstrap.exe` host alongside the\napplication `cdylib` (`<ProductName>.dll`) and `<ProductName>.exe.manifest`\nso the Chromium sandbox broker is enabled on Windows.\nDefaults to `false`.",
+          "type": "boolean",
+          "default": false
         }
       },
       "additionalProperties": false
