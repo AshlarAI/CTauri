@@ -76,8 +76,13 @@ pub fn windows_sandbox_manifest_xml() -> &'static str {
 /// Stages `<ProductName>.exe` (copied from `cef_path/bootstrap.exe`), `<ProductName>.dll`
 /// (copied from `cdylib_path`), and `<ProductName>.exe.manifest` into `output_dir`.
 ///
-/// `bootstrap.exe` is copied verbatim without `rcedit` or updater binary patching so its
-/// Chromium sandbox broker structure remains intact.
+/// `bootstrap.exe` is intentionally copied verbatim without `rcedit` or other PE resource
+/// mutation: `tauri-bundler` does not bundle `rcedit`, and mutating CEF's prebuilt sandbox
+/// broker binary risks invalidating its PE layout or breaking `windows_sandbox_info`
+/// initialization. Instead, application icons in `windowsSandbox` mode are served from
+/// `<ProductName>.dll` (which carries the `tauri-build` icon resource at index `0` /
+/// `WINDOWS_APP_ICON_RESOURCE_ID`) for NSIS shortcuts, registry `DisplayIcon`/`DefaultIcon`,
+/// and runtime window icon loading (`default_window_icon_from_app_icon_resource`).
 pub fn prepare_cef_windows_sandbox_payload(
   cef_path: &Path,
   cdylib_path: &Path,

@@ -358,17 +358,25 @@ fn build_nsis_app_installer(
     .map(|n| n.install_mode)
     .unwrap_or(NSISInstallerMode::CurrentUser);
 
-  if let Some(nsis) = nsis {
-    if let Some(installer_icon) = &nsis.installer_icon {
-      data.insert(
-        "installer_icon",
-        to_json(dunce::canonicalize(installer_icon).fs_context(
-          "failed to resolve `bundle > windows > nsis > installerIcon`",
-          installer_icon.to_owned(),
-        )?),
-      );
-    }
+  let fallback_icon_path = default_windows_ico_path(settings);
 
+  if let Some(installer_icon) = resolve_nsis_icon(
+    nsis.and_then(|n| n.installer_icon.as_deref()),
+    fallback_icon_path.as_deref(),
+    "failed to resolve `bundle > windows > nsis > installerIcon`",
+  )? {
+    data.insert("installer_icon", to_json(installer_icon));
+  }
+
+  if let Some(uninstaller_icon) = resolve_nsis_icon(
+    nsis.and_then(|n| n.uninstaller_icon.as_deref()),
+    fallback_icon_path.as_deref(),
+    "failed to resolve `bundle > windows > nsis > uninstallerIcon`",
+  )? {
+    data.insert("uninstaller_icon", to_json(uninstaller_icon));
+  }
+
+  if let Some(nsis) = nsis {
     if let Some(header_image) = &nsis.header_image {
       data.insert(
         "header_image",
@@ -385,16 +393,6 @@ fn build_nsis_app_installer(
         to_json(dunce::canonicalize(sidebar_image).fs_context(
           "failed to resolve `bundle > windows > nsis > sidebarImage`",
           sidebar_image.to_owned(),
-        )?),
-      );
-    }
-
-    if let Some(uninstaller_icon) = &nsis.uninstaller_icon {
-      data.insert(
-        "uninstaller_icon",
-        to_json(dunce::canonicalize(uninstaller_icon).fs_context(
-          "failed to resolve `bundle > windows > nsis > uninstallerIcon`",
-          uninstaller_icon.to_owned(),
         )?),
       );
     }
@@ -521,6 +519,7 @@ fn build_nsis_app_installer(
   };
   data.insert("main_binary_name", to_json(main_binary_name));
   data.insert("main_binary_path", to_json(&main_binary_path));
+  data.insert("cef_windows_sandbox", to_json(sandbox_payload.is_some()));
 
   let out_file = "nsis-output.exe";
   data.insert("out_file", to_json(out_file));
@@ -1080,6 +1079,40 @@ fn get_lang_data(lang: &str) -> Option<(String, &[u8])> {
   Some((path, content))
 }
 
+fn default_windows_ico_path(settings: &Settings) -> Option<PathBuf> {
+  for icon in settings.icon_files().flatten() {
+    if icon
+      .extension()
+      .is_some_and(|ext| ext.eq_ignore_ascii_case("ico"))
+      && icon.is_file()
+    {
+      return Some(icon);
+    }
+  }
+  #[allow(deprecated)]
+  let legacy_icon = &settings.windows().icon_path;
+  legacy_icon.is_file().then(|| legacy_icon.clone())
+}
+
+fn resolve_nsis_icon(
+  explicit_icon: Option<&Path>,
+  fallback_icon: Option<&Path>,
+  explicit_context: &'static str,
+) -> crate::Result<Option<PathBuf>> {
+  if let Some(icon) = explicit_icon {
+    return Ok(Some(
+      dunce::canonicalize(icon).fs_context(explicit_context, icon.to_owned())?,
+    ));
+  }
+  if let Some(fallback) = fallback_icon.filter(|p| p.is_file()) {
+    return Ok(Some(dunce::canonicalize(fallback).fs_context(
+      "failed to resolve fallback Windows application icon for NSIS",
+      fallback.to_owned(),
+    )?));
+  }
+  Ok(None)
+}
+
 fn write_utf8_with_bom<P: AsRef<Path>, C: AsRef<[u8]>>(path: P, content: C) -> crate::Result<()> {
   use std::fs::File;
   use std::io::{BufWriter, Write};
@@ -1089,4 +1122,68 @@ fn write_utf8_with_bom<P: AsRef<Path>, C: AsRef<[u8]>>(path: P, content: C) -> c
   output.write_all(&[0xEF, 0xBB, 0xBF])?; // UTF-8 BOM
   output.write_all(content.as_ref())?;
   Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn resolve_nsis_icon_falls_back_to_windows_icon_path() {
+    let temp = tempfile::tempdir().unwrap();
+    let fallback = temp.path().join("icon.ico");
+    let explicit = temp.path().join("custom.ico");
+
+    // Missing fallback returns None
+    assert!(
+      resolve_nsis_icon(None, Some(&fallback), "explicit icon")
+        .unwrap()
+        .is_none()
+    );
+    assert!(
+      resolve_nsis_icon(None, None, "explicit icon")
+        .unwrap()
+        .is_none()
+    );
+
+    // Existing fallback is canonicalized and returned
+    fs::write(&fallback, b"ico").unwrap();
+    let resolved = resolve_nsis_icon(None, Some(&fallback), "explicit icon")
+      .unwrap()
+      .expect("fallback icon should be resolved");
+    assert_eq!(resolved, dunce::canonicalize(&fallback).unwrap());
+
+    // Explicit icon takes precedence over fallback
+    fs::write(&explicit, b"custom-ico").unwrap();
+    let resolved_explicit = resolve_nsis_icon(Some(&explicit), Some(&fallback), "explicit icon")
+      .unwrap()
+      .expect("explicit icon should be resolved");
+    assert_eq!(resolved_explicit, dunce::canonicalize(&explicit).unwrap());
+  }
+
+  #[test]
+  fn installer_nsi_uses_dll_icon_when_cef_windows_sandbox_is_enabled() {
+    let mut handlebars = Handlebars::new();
+    handlebars.register_helper("or", Box::new(handlebars_or));
+    handlebars.register_helper("association-description", Box::new(association_description));
+    handlebars.register_helper("no-escape", Box::new(handlebars_no_escape));
+    handlebars
+      .register_template_string("installer.nsi", include_str!("./installer.nsi"))
+      .unwrap();
+
+    let mut data = BTreeMap::new();
+    data.insert("product_name", to_json("Bricks"));
+    data.insert("main_binary_name", to_json("Bricks"));
+    data.insert("cef_windows_sandbox", to_json(true));
+
+    let rendered = handlebars.render("installer.nsi", &data).unwrap();
+    assert!(rendered.contains(r#"!define CEFWINDOWSSANDBOX "true""#));
+    assert!(rendered.contains(r#"!define APPICONFILE "$INSTDIR\${MAINBINARYNAME}.dll""#));
+    assert!(rendered.contains(
+      r#"CreateShortcut "$DESKTOP\${PRODUCTNAME}.lnk" "$INSTDIR\${MAINBINARYNAME}.exe" "" "${APPICONFILE}" 0"#
+    ));
+    assert!(rendered.contains(
+      r#"CreateShortcut "$SMPROGRAMS\${PRODUCTNAME}.lnk" "$INSTDIR\${MAINBINARYNAME}.exe" "" "${APPICONFILE}" 0"#
+    ));
+  }
 }

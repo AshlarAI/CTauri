@@ -12,12 +12,15 @@ use std::sync::Arc;
 #[cfg(windows)]
 use windows::{
   Win32::{
-    Foundation::{E_FAIL, ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED, WIN32_ERROR},
+    Foundation::{E_FAIL, ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED, HMODULE, WIN32_ERROR},
     Graphics::Gdi::{
       BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC,
       GetDIBits, HBITMAP,
     },
-    System::LibraryLoader::GetModuleHandleW,
+    System::LibraryLoader::{
+      GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+      GetModuleHandleExW, GetModuleHandleW,
+    },
     UI::WindowsAndMessaging::{
       GetIconInfo, GetSystemMetrics, HICON, ICONINFO, IMAGE_ICON, LR_DEFAULTCOLOR, LoadImageW,
       SM_CXICON, SM_CYICON,
@@ -82,6 +85,27 @@ pub fn default_window_icon_from_app_icon_resource() -> Option<Image<'static>> {
       None
     }
   }
+}
+
+/// Returns the `HMODULE` of the module (executable or DLL) containing this code
+/// without incrementing its reference count.
+///
+/// Used as a fallback when loading icon resources in DLL-hosted modes such as
+/// CEF Windows sandbox (`bootstrap.exe` + `<ProductName>.dll`), where the
+/// application icon resource compiled by `tauri-build` lives in the DLL rather
+/// than in the host process executable.
+#[cfg(windows)]
+fn current_code_module_handle() -> Option<HMODULE> {
+  let mut module = HMODULE::default();
+  let addr = current_code_module_handle as *const () as *const u16;
+  let ok = unsafe {
+    GetModuleHandleExW(
+      GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+      PCWSTR(addr),
+      &mut module,
+    )
+  };
+  (ok.is_ok() && !module.is_invalid()).then_some(module)
 }
 
 #[cfg(windows)]
@@ -249,10 +273,12 @@ impl<'a> Image<'a> {
     )
   }
 
-  /// Create a new image from an icon resource embedded in the executable of the current process.
+  /// Create a new image from an icon resource embedded in the current process executable
+  /// or, as a fallback, the module (DLL) containing this code.
   ///
-  /// Resources are looked up in the process executable (`GetModuleHandleW(NULL)`),
-  /// not in the DLL containing this code when tauri is built as a library.
+  /// Resources are looked up in the process executable (`GetModuleHandleW(NULL)`) first,
+  /// and if not found there, in the current code module via `GetModuleHandleExW`
+  /// (covering DLL-hosted setups such as CEF Windows sandbox `bootstrap.exe` + `<ProductName>.dll`).
   ///
   /// **Note**: This might take ~2ms for [`LoadImageW`] to load the image for the first time.
   ///
@@ -296,24 +322,40 @@ impl<'a> Image<'a> {
       }
     };
 
-    let hicon = unsafe {
-      Owned::new(HICON(
-        LoadImageW(
-          Some(
-            GetModuleHandleW(PCWSTR::null())
-              .map_err(crate::Error::ImageFromResource)?
-              .into(),
-          ),
-          resource_id,
-          IMAGE_ICON,
-          width_i32,
-          height_i32,
-          LR_DEFAULTCOLOR,
-        )
-        .map_err(crate::Error::ImageFromResource)?
-        .0,
-      ))
+    let exe_module = unsafe {
+      GetModuleHandleW(PCWSTR::null()).map_err(crate::Error::ImageFromResource)?
     };
+    let loaded = unsafe {
+      LoadImageW(
+        Some(exe_module.into()),
+        resource_id,
+        IMAGE_ICON,
+        width_i32,
+        height_i32,
+        LR_DEFAULTCOLOR,
+      )
+    };
+    let handle = match loaded {
+      Ok(handle) => handle,
+      Err(primary_err) => {
+        if let Some(code_module) = current_code_module_handle().filter(|&m| m != exe_module) {
+          unsafe {
+            LoadImageW(
+              Some(code_module.into()),
+              resource_id,
+              IMAGE_ICON,
+              width_i32,
+              height_i32,
+              LR_DEFAULTCOLOR,
+            )
+          }
+          .map_err(|_| crate::Error::ImageFromResource(primary_err))?
+        } else {
+          return Err(crate::Error::ImageFromResource(primary_err));
+        }
+      }
+    };
+    let hicon = unsafe { Owned::new(HICON(handle.0)) };
 
     let mut icon_info = ICONINFO::default();
     unsafe { GetIconInfo(*hicon, &mut icon_info).map_err(crate::Error::ImageFromResource)? };
