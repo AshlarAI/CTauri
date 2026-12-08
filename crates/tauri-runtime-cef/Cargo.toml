@@ -132,3 +132,6 @@ default = []
 devtools = ["tauri-runtime/devtools", "tauri/devtools"]
 # exposes the extension traits for `tauri::webview::WebviewBuilder`
 unstable = ["tauri/unstable"]
+
+[lints]
+workspace = true

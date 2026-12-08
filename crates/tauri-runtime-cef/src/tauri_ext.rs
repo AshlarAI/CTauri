@@ -418,7 +418,7 @@ where
   ) -> Self {
     let groups = groups.into_iter().collect::<Vec<_>>();
     with_cef_webview_attributes(self.runtime_specific_attributes_mut(), |attributes| {
-      attributes.allowed_chrome_commands = groups.clone();
+      attributes.allowed_chrome_commands.clone_from(&groups);
     });
     self
   }
@@ -586,7 +586,7 @@ where
   ) -> Self {
     let groups = groups.into_iter().collect::<Vec<_>>();
     with_cef_webview_attributes(self.runtime_specific_attributes_mut(), |attributes| {
-      attributes.allowed_chrome_commands = groups.clone();
+      attributes.allowed_chrome_commands.clone_from(&groups);
     });
     self
   }
