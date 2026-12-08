@@ -4,6 +4,7 @@
 
 use std::{
   cell::Cell,
+  sync::atomic::{AtomicBool, Ordering},
   time::{Duration, Instant},
 };
 
@@ -20,7 +21,10 @@ use objc2_app_kit::{
   NSApplicationTerminateReply, NSEvent, NSRunningApplication,
 };
 use objc2_application_services::kProcessTransformToForegroundApplication;
-use objc2_foundation::{NSArray, NSObject, NSObjectProtocol, NSString, NSURL};
+use objc2_foundation::{NSArray, NSObject, NSObjectProtocol, NSProcessInfo, NSString, NSURL};
+
+static PENDING_TERMINATE_REPLY: AtomicBool = AtomicBool::new(false);
+static SUDDEN_TERMINATION_DISABLED: AtomicBool = AtomicBool::new(false);
 
 use super::utils;
 
@@ -33,6 +37,7 @@ pub(crate) struct CefWinitApplicationIvars {
 
 pub(crate) enum AppDelegateEvent {
   TryTerminate,
+  ShouldTerminate,
   Reopen { has_visible_windows: bool },
   AccessibilityChanged { enabled: bool },
   OpenURLs { urls: Vec<url::Url> },
@@ -69,7 +74,9 @@ define_class!(
 
     #[unsafe(method(applicationShouldTerminate:))]
     fn applicationShouldTerminate(&self, _sender: &NSApplication) -> NSApplicationTerminateReply {
-      NSApplicationTerminateReply::TerminateNow
+      PENDING_TERMINATE_REPLY.store(true, Ordering::SeqCst);
+      self.emit(AppDelegateEvent::ShouldTerminate);
+      NSApplicationTerminateReply::TerminateLater
     }
 
     #[unsafe(method(applicationShouldHandleReopen:hasVisibleWindows:))]
@@ -293,4 +300,36 @@ pub(crate) fn set_application_theme(theme: Option<tauri_utils::Theme>) {
     _ => None,
   };
   app.setAppearance(appearance.as_deref());
+}
+
+/// Replies to a pending `applicationShouldTerminate:` (`NSTerminateLater`) request.
+pub(crate) fn reply_to_application_should_terminate(should_terminate: bool) {
+  if !PENDING_TERMINATE_REPLY.swap(false, Ordering::SeqCst) {
+    return;
+  }
+  let Some(mtm) = MainThreadMarker::new() else {
+    return;
+  };
+  NSApp(mtm).replyToApplicationShouldTerminate(should_terminate);
+}
+
+/// Completes any pending macOS OS-initiated termination reply after CEF shutdown.
+pub(crate) fn finish_pending_termination_reply() {
+  reply_to_application_should_terminate(true);
+}
+
+/// Enables or disables AppKit sudden termination in a balanced 1:1 fashion so
+/// macOS must invoke `applicationShouldTerminate:` instead of killing the
+/// process abruptly while shutdown protection is active.
+pub(crate) fn set_sudden_termination_disabled(disabled: bool) {
+  let previous = SUDDEN_TERMINATION_DISABLED.swap(disabled, Ordering::SeqCst);
+  if previous == disabled {
+    return;
+  }
+  let process_info = NSProcessInfo::processInfo();
+  if disabled {
+    process_info.disableSuddenTermination();
+  } else {
+    process_info.enableSuddenTermination();
+  }
 }

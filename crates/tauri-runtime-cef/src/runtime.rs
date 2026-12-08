@@ -1593,6 +1593,8 @@ pub(crate) enum Message<T: UserEvent> {
   },
   Task(Box<dyn FnOnce() + Send>),
   RequestExit(i32),
+  #[cfg(target_os = "macos")]
+  SystemTerminateRequested,
   UserEvent(T),
 }
 
@@ -2007,6 +2009,23 @@ impl<T: UserEvent> WinitCefApp<T> {
       Message::Task(task) => task(),
       Message::RequestExit(code) => {
         if self.request_exit(Some(code)) {
+          self.close_all_browsers();
+          self.exit_if_done(event_loop);
+        }
+      }
+      #[cfg(target_os = "macos")]
+      Message::SystemTerminateRequested => {
+        if self.state.exiting {
+          return;
+        }
+        let blocked = crate::shutdown_guard::is_shutdown_blocked();
+        let (tx, rx) = mpsc::channel();
+        self.run_callback(RunEvent::ExitRequested { code: Some(0), tx });
+        let prevented = matches!(rx.try_recv(), Ok(ExitRequestedEventAction::Prevent));
+        if blocked || prevented {
+          crate::platform::macos::reply_to_application_should_terminate(false);
+        } else {
+          self.state.exiting = true;
           self.close_all_browsers();
           self.exit_if_done(event_loop);
         }
@@ -3626,6 +3645,9 @@ impl<T: UserEvent> CefRuntime<T> {
         AppDelegateEvent::TryTerminate => {
           let _ = context_.send_message(Message::RequestExit(0));
         }
+        AppDelegateEvent::ShouldTerminate => {
+          let _ = context_.send_message(Message::SystemTerminateRequested);
+        }
         AppDelegateEvent::Reopen {
           has_visible_windows,
         } => {
@@ -3830,6 +3852,8 @@ impl<T: UserEvent> Runtime<T> for CefRuntime<T> {
     );
     let _ = self.event_loop.run_app(app);
     cef::shutdown();
+    #[cfg(target_os = "macos")]
+    crate::platform::macos::finish_pending_termination_reply();
   }
 }
 

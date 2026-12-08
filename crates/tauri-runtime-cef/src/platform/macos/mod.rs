@@ -15,7 +15,9 @@ mod window;
 
 pub use application::setup_application;
 pub(crate) use application::{
-  AppDelegate, AppDelegateEvent, activate_application, set_application_event_handler,
+  AppDelegate, AppDelegateEvent, activate_application, finish_pending_termination_reply,
+  reply_to_application_should_terminate, set_application_event_handler,
+  set_sudden_termination_disabled,
 };
 pub(crate) use fullscreen::FullscreenTransition;
 pub(crate) use wake::MainThreadWake;

@@ -630,3 +630,62 @@ where
     self
   }
 }
+
+/// CEF-specific application-level APIs on [`tauri::App`] and [`tauri::AppHandle`].
+pub trait AppCefExt {
+  /// Sets or clears an OS-level shutdown/restart block reason.
+  ///
+  /// - **Windows**: invokes `ShutdownBlockReasonCreate` / `ShutdownBlockReasonDestroy` on the
+  ///   hidden session-end window and returns `FALSE` from `WM_QUERYENDSESSION` while active,
+  ///   allowing Windows to display the reason natively without blocking with a modal dialog.
+  /// - **macOS**: disables AppKit sudden termination (`NSProcessInfo::disableSuddenTermination`)
+  ///   while active and vetoes `applicationShouldTerminate:` (`NSTerminateLater` -> `NO`) so
+  ///   macOS cancels the OS logout/restart.
+  fn set_shutdown_block_reason(&self, reason: Option<&str>);
+
+  /// Returns the currently active OS shutdown/restart block reason, if any.
+  fn shutdown_block_reason(&self) -> Option<String>;
+
+  /// Returns `true` when OS shutdown/restart protection is currently active.
+  fn is_shutdown_blocked(&self) -> bool;
+
+  /// Registers a fast synchronous flush callback invoked on Windows when the OS forces
+  /// session end (`WM_ENDSESSION` with `wparam != 0`) right before process termination.
+  fn on_forced_shutdown<F: Fn() + Send + Sync + 'static>(&self, handler: F);
+}
+
+impl<R: Runtime> AppCefExt for tauri::App<R> {
+  fn set_shutdown_block_reason(&self, reason: Option<&str>) {
+    crate::set_shutdown_block_reason(reason);
+  }
+
+  fn shutdown_block_reason(&self) -> Option<String> {
+    crate::shutdown_block_reason()
+  }
+
+  fn is_shutdown_blocked(&self) -> bool {
+    crate::is_shutdown_blocked()
+  }
+
+  fn on_forced_shutdown<F: Fn() + Send + Sync + 'static>(&self, handler: F) {
+    crate::set_forced_shutdown_handler(handler);
+  }
+}
+
+impl<R: Runtime> AppCefExt for tauri::AppHandle<R> {
+  fn set_shutdown_block_reason(&self, reason: Option<&str>) {
+    crate::set_shutdown_block_reason(reason);
+  }
+
+  fn shutdown_block_reason(&self) -> Option<String> {
+    crate::shutdown_block_reason()
+  }
+
+  fn is_shutdown_blocked(&self) -> bool {
+    crate::is_shutdown_blocked()
+  }
+
+  fn on_forced_shutdown<F: Fn() + Send + Sync + 'static>(&self, handler: F) {
+    crate::set_forced_shutdown_handler(handler);
+  }
+}

@@ -32,6 +32,7 @@ mod runtime;
 // `SandboxPolicy` itself is public API and lives in `runtime`; this module holds the
 // decision behind it.
 mod sandbox;
+mod shutdown_guard;
 /// Helpers for the Chromium command line the runtime hands to CEF.
 mod switches;
 mod tauri_ext;
@@ -52,6 +53,10 @@ pub use cef::sys::CEF_API_VERSION_LAST;
 pub use platform::macos::setup_application as prepare_macos_application;
 pub use runtime::*;
 pub use sandbox::{has_windows_sandbox_info, set_windows_sandbox_info};
+pub use shutdown_guard::{
+  clear_forced_shutdown_handler, is_shutdown_blocked, set_forced_shutdown_handler,
+  set_shutdown_block_reason, shutdown_block_reason,
+};
 pub use tauri_ext::*;
 /// Marks the application entry point so non-browser CEF processes (renderer, GPU, ...) are handled.
 pub use tauri_macros::cef_entry_point;

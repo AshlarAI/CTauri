@@ -29,7 +29,10 @@
 //! same path and then force the success code before Windows' own kill timer
 //! reports a failure one.
 
-use std::sync::OnceLock;
+use std::sync::{
+  OnceLock,
+  atomic::{AtomicBool, AtomicIsize, Ordering},
+};
 
 use windows::{
   Win32::{
@@ -40,11 +43,12 @@ use windows::{
         SetConsoleCtrlHandler,
       },
       LibraryLoader::GetModuleHandleW,
+      Shutdown::{ShutdownBlockReasonCreate, ShutdownBlockReasonDestroy},
       Threading::{GetCurrentProcess, Sleep, TerminateProcess},
     },
     UI::WindowsAndMessaging::{
       CreateWindowExW, DefWindowProcW, DestroyWindow, RegisterClassExW, WINDOW_EX_STYLE,
-      WM_ENDSESSION, WNDCLASSEXW, WS_POPUP,
+      WM_ENDSESSION, WM_QUERYENDSESSION, WNDCLASSEXW, WS_POPUP,
     },
   },
   core::{BOOL, PCWSTR, w},
@@ -62,6 +66,8 @@ const GRACEFUL_EXIT_GRACE_MS: u32 = 3000;
 /// because the console control handler runs on a system-created thread with no
 /// way to smuggle state in; set once by [`install`].
 static EXIT_REQUESTER: OnceLock<Box<dyn Fn() + Send + Sync>> = OnceLock::new();
+static SHUTDOWN_HWND: AtomicIsize = AtomicIsize::new(0);
+static BLOCKING_SHUTDOWN: AtomicBool = AtomicBool::new(false);
 
 /// Owns the hidden window that listens for session-end messages. Created and
 /// dropped on the event-loop thread, which is the only thread `DestroyWindow`
@@ -116,11 +122,38 @@ pub(crate) fn install(request_exit: Box<dyn Fn() + Send + Sync>) -> Option<Shutd
   }
   .ok()?;
 
+  SHUTDOWN_HWND.store(hwnd.0 as isize, Ordering::SeqCst);
+  if let Some(reason) = crate::shutdown_guard::shutdown_block_reason() {
+    apply_shutdown_block_reason(Some(&reason));
+  }
+
   Some(ShutdownEvents { hwnd })
+}
+
+/// Applies or clears the Win32 shutdown block reason on the hidden shutdown
+/// window and updates the atomic `WM_QUERYENDSESSION` veto flag.
+pub(crate) fn apply_shutdown_block_reason(reason: Option<&str>) {
+  BLOCKING_SHUTDOWN.store(reason.is_some(), Ordering::SeqCst);
+  let raw_hwnd = SHUTDOWN_HWND.load(Ordering::SeqCst);
+  if raw_hwnd == 0 {
+    return;
+  }
+  let hwnd = HWND(raw_hwnd as *mut std::ffi::c_void);
+  match reason {
+    Some(text) => {
+      let wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
+      let _ = unsafe { ShutdownBlockReasonCreate(hwnd, PCWSTR(wide.as_ptr())) };
+    }
+    None => {
+      let _ = unsafe { ShutdownBlockReasonDestroy(hwnd) };
+    }
+  }
 }
 
 impl Drop for ShutdownEvents {
   fn drop(&mut self) {
+    SHUTDOWN_HWND.store(0, Ordering::SeqCst);
+    let _ = unsafe { ShutdownBlockReasonDestroy(self.hwnd) };
     let _ = unsafe { SetConsoleCtrlHandler(Some(console_ctrl_handler), false) };
     let _ = unsafe { DestroyWindow(self.hwnd) };
   }
@@ -132,19 +165,24 @@ unsafe extern "system" fn wnd_proc(
   wparam: WPARAM,
   lparam: LPARAM,
 ) -> LRESULT {
-  // `WM_QUERYENDSESSION` falls through to `DefWindowProcW`, which answers TRUE
-  // (agree to end the session) — same as Chrome, which never vetoes shutdown.
+  if msg == WM_QUERYENDSESSION {
+    if BLOCKING_SHUTDOWN.load(Ordering::SeqCst) {
+      // Official Win32 pattern: never block `WM_QUERYENDSESSION` with a modal
+      // dialog (Windows kills unresponsive processes after ~5s). Returning
+      // FALSE (0) together with `ShutdownBlockReasonCreate` lets Windows show
+      // the native "This app is preventing restart" screen with our reason.
+      return LRESULT(0);
+    }
+    return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
+  }
+
   if msg == WM_ENDSESSION {
-    // A FALSE wparam means some other app vetoed the shutdown; nothing ends.
+    // A FALSE wparam means some other app (or this one) vetoed the shutdown; nothing ends.
     if wparam.0 != 0 {
-      // The session is ending (or the Restart Manager asked us to close, e.g.
-      // for an installer update). Once this handler returns the process can
-      // be terminated at any point and the message loop never runs again, so
-      // the graceful close-browsers → `cef::shutdown` dance is impossible.
-      // Exit Chrome-style: skip in-process teardown entirely — running it
-      // under Chromium's live threads is exactly what crashes — and set an
-      // explicit success code so the end of the process isn't recorded as a
-      // crash.
+      // The session is ending (unblocked, Restart Manager, or user clicked
+      // "Restart anyway"). Run any fast synchronous flush callback before
+      // exiting Chrome-style with exit code 0.
+      crate::shutdown_guard::invoke_forced_shutdown_handler();
       unsafe {
         let _ = TerminateProcess(GetCurrentProcess(), 0);
       }

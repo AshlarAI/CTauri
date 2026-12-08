@@ -125,6 +125,10 @@ Per-window control is also available via `WebviewWindowBuilderCefExt::disable_re
 ## `NSApplication` Theme Sync on `set_theme`
 Calling `window.set_theme(...)` or `app.set_theme(...)` updates both the winit window/CEF request contexts and `NSApplication.appearance` (`NSAppearanceNameDarkAqua` / `NSAppearanceNameAqua` via `platform/macos/application.rs::set_application_theme`), keeping native menus, scrollbars, and AppKit chrome synchronized.
 
+## OS Restart / Shutdown Protection (`applicationShouldTerminate:` & Sudden Termination)
+- `AppDelegate::applicationShouldTerminate:` returns `NSTerminateLater` and dispatches `RunEvent::ExitRequested { code: Some(0), api }`, replying `replyToApplicationShouldTerminate(false)` when either `api.prevent_exit()` or `AppCefExt::set_shutdown_block_reason(Some(...))` is active, and `replyToApplicationShouldTerminate(true)` after CEF shutdown otherwise.
+- `app.set_shutdown_block_reason(Some("..."))` also balances `NSProcessInfo::processInfo().disableSuddenTermination()` / `enableSuddenTermination()` so macOS never sudden-kills the process without invoking `applicationShouldTerminate:`.
+
 ## Why `WKWebView` Hacks (e.g., `webview_menu.rs`) Are Obsolete
 Code that calls `window.with_webview(|wv| ...)` and casts `wv.inner()` to `WKWebView` (such as `class_addMethod` for `willOpenMenu:withEvent:` to strip `WKMenuItemIdentifierReload`) **must be removed** under CEF:
 - `wv.inner()` is not a `WKWebView` instance on CEF; casting it causes UB/crashes.
@@ -140,7 +144,7 @@ Code that calls `window.with_webview(|wv| ...)` and casts `wv.inner()` to `WKWeb
 ## Shutdown & Console Control Handling (`platform/windows/shutdown.rs`)
 - Winit's default window procedure delegates `WM_QUERYENDSESSION`/`WM_ENDSESSION` to `DefWindowProcW` without surfacing an event, and default console control handlers call `ExitProcess` on a control-dispatch thread while Chromium threads are still running.
 - CTauri installs dedicated handlers in `crates/tauri-runtime-cef/src/platform/windows/shutdown.rs`:
-  - `WM_QUERYENDSESSION`/`WM_ENDSESSION`: acknowledges session end and exits cleanly via `TerminateProcess(self, 0)` (exit code `0`, preventing crash-like non-zero exits or teardown deadlocks).
+  - `WM_QUERYENDSESSION`/`WM_ENDSESSION`: when `AppCefExt::set_shutdown_block_reason(Some("..."))` is active, CTauri calls `ShutdownBlockReasonCreate(hwnd, reason)` and returns `FALSE` (`LRESULT(0)`) from `WM_QUERYENDSESSION` (never blocking with a modal dialog) so Windows displays the native restart-blocker UI; when cleared, `ShutdownBlockReasonDestroy` is called. On `WM_ENDSESSION` (`wparam != 0`, including "Restart anyway"), CTauri runs any registered `AppCefExt::on_forced_shutdown` fast flush callback before `TerminateProcess(self, 0)`.
   - `CTRL_C_EVENT` / `CTRL_BREAK_EVENT`: triggers CTauri's graceful main-loop exit so `tauri dev` drains browsers and runs `cef::shutdown` cleanly.
   - `CTRL_CLOSE_EVENT` / `CTRL_LOGOFF_EVENT` / `CTRL_SHUTDOWN_EVENT`: allows a brief grace period for graceful teardown before forcing exit code `0`.
 
