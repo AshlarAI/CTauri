@@ -54,7 +54,10 @@ impl AppWebview {
     })
   }
   
-    pub(crate) fn focus_x11(&self) {
+  pub(crate) fn focus_x11(&self) {
+    if self.native_visible() != Some(true) {
+      return;
+    }
     let xid = self.host.window_handle();
     if xid == 0 {
       return;
@@ -68,6 +71,7 @@ impl AppWebview {
       );
     });
   }
+
 
 
   fn xid(&self) -> xlib::Window {
