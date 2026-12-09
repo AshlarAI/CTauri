@@ -53,6 +53,22 @@ impl AppWebview {
       Some(attributes.assume_init().map_state == xlib::IsViewable)
     })
   }
+  
+    pub(crate) fn focus_x11(&self) {
+    let xid = self.host.window_handle();
+    if xid == 0 {
+      return;
+    }
+    with_cef_display((), |xlib, display| unsafe {
+      (xlib.XSetInputFocus)(
+        display,
+        xid as xlib::Window,
+        xlib::RevertToParent,
+        xlib::CurrentTime,
+      );
+    });
+  }
+
 
   fn xid(&self) -> xlib::Window {
     let xid = self.host.window_handle();
