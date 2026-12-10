@@ -53,7 +53,7 @@ impl AppWebview {
       Some(attributes.assume_init().map_state == xlib::IsViewable)
     })
   }
-  
+
   pub(crate) fn focus_x11(&self) {
     if self.native_visible() != Some(true) {
       return;
@@ -71,8 +71,6 @@ impl AppWebview {
       );
     });
   }
-
-
 
   fn xid(&self) -> xlib::Window {
     let xid = self.host.window_handle();
